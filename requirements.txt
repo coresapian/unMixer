@@ -1,7 +1,10 @@
-numpy
-soundfile
-scipy
-torch>=1.8.1
-tqdm
-librosa
-demucs
+# Pinned working set: Mac Apple Silicon, Python 3.12, venv at ./venv (verified 2026-10-17)
+# torch: Apple Silicon build (MPS). Install order: torch first, then the rest.
+torch==2.14.1
+demucs==4.1.0
+gradio==6.30.0
+librosa==1.0.0
+soundfile==0.14.0
+numpy==2.5.4
+scipy==1.18.1
+tqdm==4.70.1
