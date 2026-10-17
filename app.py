@@ -9,11 +9,14 @@ effect) and returns downloadable stems.
 Run:  ./start.sh
 URL:  http://127.0.0.1:7860   (localhost only)
 """
+import errno
 import os
-import sys
 import shutil
+import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -30,30 +33,37 @@ from inference import Demucs4_SeparationModel
 OUTPUT_ROOT = os.path.join(REPO_DIR, "outputs")
 os.makedirs(OUTPUT_ROOT, exist_ok=True)
 
+# Refuse absurdly long inputs: the model loads the whole waveform into RAM.
+MAX_DURATION_S = 3 * 3600  # 3 hours
+
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
 _model = None
+_model_lock = threading.Lock()
 
 
 def get_model():
+    """Lazy singleton; thread-safe so concurrent first-requests load only once."""
     global _model
     if _model is None:
-        print("[gui] loading CDX23 model...", flush=True)
-        t0 = time.time()
-        _model = Demucs4_SeparationModel({"cpu": True})
-        if DEVICE == "mps":
-            try:
-                _model.models = [m.to("mps") for m in _model.models]
-                _model.device = "mps"
-                # quick MPS sanity check
-                x = torch.randn(2, 44100).to("mps")
-                _ = _model.models[0].to("mps")  # noqa
-                del x
-            except Exception as e:
-                print(f"[gui] MPS init failed ({e}); falling back to CPU", flush=True)
+        with _model_lock:
+            if _model is None:
+                print("[gui] loading CDX23 model...", flush=True)
+                t0 = time.time()
                 _model = Demucs4_SeparationModel({"cpu": True})
-                _model.device = "cpu"
-        print(f"[gui] model loaded on {_model.device} in {time.time() - t0:.1f}s", flush=True)
+                if DEVICE == "mps":
+                    try:
+                        _model.models = [m.to("mps") for m in _model.models]
+                        _model.device = "mps"
+                        # real 1s forward pass - proves MPS works before serving
+                        probe = np.zeros((44100, 2), dtype=np.float32)
+                        _model.separate_music_file(probe, 44100)
+                        del probe
+                    except Exception as e:
+                        print(f"[gui] MPS failed ({e}); falling back to CPU", flush=True)
+                        _model = Demucs4_SeparationModel({"cpu": True})
+                print(f"[gui] model loaded on {_model.device} in {time.time() - t0:.1f}s",
+                      flush=True)
     return _model
 
 
@@ -64,23 +74,39 @@ def extract_audio(video_path, workdir):
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", video_path, "-vn", "-ac", "2", "-ar", "44100", wav_path,
     ]
-    subprocess.run(cmd, check=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise gr.Error("ffmpeg was not found on this Mac. Install it with: brew install ffmpeg")
+    if proc.returncode != 0:
+        lines = (proc.stderr or "").strip().splitlines()
+        detail = lines[-1] if lines else f"exit code {proc.returncode}"
+        raise gr.Error(
+            "Could not extract audio from that file - "
+            "it may be corrupt or contain no audio stream.\n"
+            f"ffmpeg said: {detail}"
+        )
+    if not os.path.isfile(wav_path):
+        raise gr.Error("ffmpeg produced no audio output - "
+                       "the file may contain no audio stream.")
     return wav_path
 
 
-def demix_video(video_path, progress=gr.Progress()):
-    t_start = time.time()
-    if not video_path:
-        raise gr.Error("Please upload a video file first.")
-    base = os.path.splitext(os.path.basename(video_path))[0]
-    job_dir = os.path.join(OUTPUT_ROOT, f"{base}_{int(time.time())}")
-    os.makedirs(job_dir, exist_ok=True)
-
+def _demix_into(video_path, base, job_dir, progress, t_start):
     progress(0.05, desc="Extracting audio track with ffmpeg...")
     wav_path = extract_audio(video_path, job_dir)
-    dur = sf.info(wav_path).duration
+    try:
+        dur = sf.info(wav_path).duration
+    except Exception:
+        raise gr.Error("Could not read the extracted audio - the upload may be corrupt.")
     if dur < 1:
-        raise gr.Error("Extracted audio is shorter than 1 second.")
+        raise gr.Error("Extracted audio is shorter than 1 second - nothing to demix.")
+    if dur > MAX_DURATION_S:
+        raise gr.Error(
+            f"Audio is {dur / 3600:.1f}h long; this tool caps at 3h to avoid "
+            "running out of memory. Split it first, e.g.:\n"
+            "ffmpeg -i input.mp4 -ss 0 -t 10800 -c copy part1.mp4"
+        )
 
     progress(0.15, desc="Loading demix model...")
     model = get_model()
@@ -102,22 +128,52 @@ def demix_video(video_path, progress=gr.Progress()):
     files = [stems["dialog"], stems["music"], stems["effect"]]
     elapsed = time.time() - t_start
     status = (
-        f"Done in {elapsed:.0f}s — demixed {dur:.1f}s of audio on "
+        f"Done in {elapsed:.0f}s - demixed {dur:.1f}s of audio on "
         f"{model.device}. Stems saved to {job_dir}"
     )
     return files, status
 
 
+def demix_video(video_path, progress=gr.Progress()):
+    t_start = time.time()
+    if not video_path:
+        raise gr.Error("Please upload a video file first.")
+    base = os.path.splitext(os.path.basename(video_path))[0] or "upload"
+    # mkdtemp: unique even for concurrent uploads of the same filename
+    job_dir = tempfile.mkdtemp(prefix=f"{base}_{int(time.time())}_", dir=OUTPUT_ROOT)
+    try:
+        return _demix_into(video_path, base, job_dir, progress, t_start)
+    except gr.Error:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+    except Exception as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        print(f"[gui] ERROR: {e}\n{traceback.format_exc()}", flush=True)
+        raise gr.Error(f"Demixing failed unexpectedly: {e}")
+
+
+def find_free_port(start=7860, tries=11):
+    for p in range(start, start + tries):
+        with socket.socket() as s:
+            try:
+                s.bind(("127.0.0.1", p))
+                return p
+            except OSError as e:
+                if e.errno not in (errno.EADDRINUSE, 48):
+                    raise
+    raise RuntimeError(f"No free port in {start}-{start + tries - 1}")
+
+
 with gr.Blocks(title="MVSEP-CDX23 Demixer") as demo:
     gr.Markdown(
-        "# 🎬 MVSEP-CDX23 Cinematic Sound Demixing\n"
-        "Upload a video file — audio is extracted with ffmpeg and separated into "
+        "# \U0001f3ac MVSEP-CDX23 Cinematic Sound Demixing\n"
+        "Upload a video file - audio is extracted with ffmpeg and separated into "
         "**dialog / music / effect** stems. Runs locally on this Mac "
         f"(device: **{DEVICE}**)."
     )
     with gr.Row():
         inp = gr.File(
-            label="Video file (mp4 / mov / m4v — drag & drop)",
+            label="Video file (mp4 / mov / m4v - drag & drop)",
             file_types=["video", "audio"],
             file_count="single",
         )
@@ -128,4 +184,6 @@ with gr.Blocks(title="MVSEP-CDX23 Demixer") as demo:
 
 if __name__ == "__main__":
     get_model()  # warm-load before serving so first upload is fast
-    demo.launch(server_name="127.0.0.1", server_port=7860, share=False)
+    port = find_free_port()
+    print(f"[gui] serving on http://127.0.0.1:{port}", flush=True)
+    demo.launch(server_name="127.0.0.1", server_port=port, share=False)
