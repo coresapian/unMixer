@@ -98,6 +98,14 @@ xcodebuild -project MVDemixer.xcodeproj -scheme MVDemixer CODE_SIGNING_ALLOWED=N
 The default video /Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4
 is preloaded: it auto-demixes on launch when the file exists.
 
+## Housekeeping
+
+- Every upload leaves a job dir under `./outputs/` (upload + mixture.wav +
+  3 stems). They accumulate forever — clean up with e.g.:
+  `find ./outputs -maxdepth 1 -mtime +30 -exec rm -rf {} +`
+- The API keeps the last 200 jobs in memory; older job dirs stay on disk.
+- Only one demix runs at a time (per machine) to avoid MPS memory spikes.
+
 ### Mixer
 
 Completed jobs have a **Mix** button (own window): video playback of the

@@ -48,6 +48,10 @@ final class DemixerClient {
     private init() {}
 
     /// Uploads a video/audio file; returns the job id.
+    ///
+    /// The file is streamed through a temp multipart body so even a multi-GB
+    /// video never sits fully in memory (the old version built the whole
+    /// ~2x-file-size body as one Data, partly on the main thread).
     func upload(fileURL: URL) async throws -> String {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: base.appendingPathComponent("api/jobs"))
@@ -55,19 +59,26 @@ final class DemixerClient {
         request.setValue("multipart/form-data; boundary=\(boundary)",
                          forHTTPHeaderField: "Content-Type")
 
-        var body = Data()
-        func append(_ string: String) {
-            body.append(Data(string.utf8))
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("upload-\(UUID().uuidString).bin")
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.writeMultipartBody(fileURL: fileURL, boundary: boundary, to: tmp)
+            }.value
+        } catch {
+            throw DemixerClientError.httpError(
+                -1, "Could not read file: \(error.localizedDescription)")
         }
-        append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"file\"; "
-            + "filename=\"\(fileURL.lastPathComponent)\"\r\n")
-        append("Content-Type: application/octet-stream\r\n\r\n")
-        body.append(try Data(contentsOf: fileURL))
-        append("\r\n--\(boundary)--\r\n")
-        request.httpBody = body
+        defer { try? FileManager.default.removeItem(at: tmp) }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.upload(for: request, fromFile: tmp)
+        } catch {
+            throw DemixerClientError.httpError(
+                -1, "Upload failed: \(error.localizedDescription)")
+        }
         guard let http = response as? HTTPURLResponse else {
             throw DemixerClientError.httpError(-1, "Upload failed")
         }
@@ -80,6 +91,24 @@ final class DemixerClient {
         } catch {
             throw DemixerClientError.decodeError(error.localizedDescription)
         }
+    }
+
+    /// Writes a multipart/form-data body to disk in 1MB chunks.
+    private static func writeMultipartBody(fileURL: URL, boundary: String, to dest: URL) throws {
+        FileManager.default.createFile(atPath: dest.path, contents: nil)
+        let out = try FileHandle(forWritingTo: dest)
+        defer { try? out.close() }
+        let safeName = fileURL.lastPathComponent.replacingOccurrences(of: "\"", with: "_")
+        try out.write(contentsOf: Data("--\(boundary)\r\n".utf8))
+        try out.write(contentsOf: Data(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+        try out.write(contentsOf: Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        let inp = try FileHandle(forReadingFrom: fileURL)
+        defer { try? inp.close() }
+        while let chunk = try inp.read(upToCount: 1 << 20), !chunk.isEmpty {
+            try out.write(contentsOf: chunk)
+        }
+        try out.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
     }
 
     func status(jobID: String) async throws -> JobStatus {

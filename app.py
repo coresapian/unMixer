@@ -9,7 +9,9 @@ effect) and returns downloadable stems.
 Run:  ./start.sh
 URL:  http://127.0.0.1:7860   (localhost only)
 """
+import contextlib
 import errno
+import fcntl
 import os
 import shutil
 import socket
@@ -40,6 +42,26 @@ DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
 _model = None
 _model_lock = threading.Lock()
+
+_DEMIX_LOCK_PATH = os.path.join(OUTPUT_ROOT, ".demix.lock")
+_demix_thread_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def demix_lock():
+    """Serialize demixing across threads AND processes.
+
+    Two concurrent forwards on the shared model risk memory spikes (the
+    whole waveform is processed at once) and MPS driver contention, so
+    only one demix runs at a time anywhere on this machine.
+    """
+    with _demix_thread_lock:
+        with open(_DEMIX_LOCK_PATH, "w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def get_model():
@@ -93,9 +115,11 @@ def extract_audio(video_path, workdir):
         "-i", video_path, "-vn", "-ac", "2", "-ar", "44100", wav_path,
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except FileNotFoundError:
         raise gr.Error("ffmpeg was not found on this Mac. Install it with: brew install ffmpeg")
+    except subprocess.TimeoutExpired:
+        raise gr.Error("ffmpeg timed out extracting audio (10 min) - the file may be corrupt.")
     if proc.returncode != 0:
         lines = (proc.stderr or "").strip().splitlines()
         detail = lines[-1] if lines else f"exit code {proc.returncode}"
@@ -130,17 +154,18 @@ def _demix_into(video_path, base, job_dir, progress, t_start):
     model = get_model()
 
     progress(0.25, desc=f"Demixing {dur:.1f}s of audio on {model.device} (this takes a while)...")
-    audio, sr = librosa.load(wav_path, mono=False, sr=44100)
-    if len(audio.shape) == 1:
-        audio = np.stack([audio, audio], axis=0)
-    result, _ = model.separate_music_file(audio.T, sr)
+    with demix_lock():
+        audio, sr = librosa.load(wav_path, mono=False, sr=44100)
+        if len(audio.shape) == 1:
+            audio = np.stack([audio, audio], axis=0)
+        result, _ = model.separate_music_file(audio.T, sr)
 
-    progress(0.9, desc="Writing stem files...")
-    stems = {}
-    for stem in ("dialog", "music", "effect"):
-        out = os.path.join(job_dir, f"{base}_{stem}.wav")
-        sf.write(out, result[stem], sr, subtype="PCM_16")
-        stems[stem] = out
+        progress(0.9, desc="Writing stem files...")
+        stems = {}
+        for stem in ("dialog", "music", "effect"):
+            out = os.path.join(job_dir, f"{base}_{stem}.wav")
+            sf.write(out, result[stem], sr, subtype="PCM_16")
+            stems[stem] = out
 
     progress(1.0, desc="Done.")
     files = [stems["dialog"], stems["music"], stems["effect"]]

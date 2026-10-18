@@ -8,6 +8,10 @@ enum BackendState: Equatable {
 }
 
 /// Owns the local FastAPI demix backend as a child process.
+///
+/// All mutable state is touched on the main thread only; the health-polling
+/// tasks hop back via `MainActor.run`. The spawned child (if any) is passed
+/// as a parameter rather than read cross-thread.
 final class BackendManager: ObservableObject {
     static let shared = BackendManager()
 
@@ -20,51 +24,50 @@ final class BackendManager: ObservableObject {
 
     private var process: Process?
     private var healthTask: Task<Void, Never>?
+    private var startRequested = false
 
     private init() {}
 
-    /// Launches `api.py` and polls /api/health until it answers.
+    /// Launches `api.py` (or adopts one that's already answering) and
+    /// reports readiness via `state`.
     func start() {
-        guard process == nil else { return }
+        if startRequested { return }
+        startRequested = true
         state = .starting
         statusMessage = "Starting local demix backend…"
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: Self.repoDir + "/venv/bin/python")
-        proc.arguments = [Self.repoDir + "/api.py"]
-        proc.currentDirectoryURL = URL(fileURLWithPath: Self.repoDir)
-        // GUI-launched apps get a minimal PATH without Homebrew. The backend
-        // resolves ffmpeg itself, but give the child a sane PATH regardless.
-        var env = ProcessInfo.processInfo.environment
-        let brewBin = "/opt/homebrew/bin:/usr/local/bin"
-        env["PATH"] = brewBin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
-        proc.environment = env
-        let pipe = Pipe() // keep the child's stdout/stderr off our console
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        do {
-            try proc.run()
-        } catch {
-            state = .failed("Could not launch backend process: \(error.localizedDescription)")
-            return
-        }
-        process = proc
+        healthTask?.cancel()
         healthTask = Task { [weak self] in
-            await self?.waitForHealthy()
+            await self?.startOrAdopt()
         }
     }
 
     func retry() {
+        // Capture the old child on this (main) thread; shutdown() clears it.
+        let old = process
         shutdown()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.start()
+        startRequested = true
+        state = .starting
+        statusMessage = "Restarting local demix backend…"
+        healthTask?.cancel()
+        healthTask = Task { [weak self] in
+            // Wait for the old child to actually exit so startOrAdopt()
+            // doesn't adopt a dying server.
+            if let old {
+                let deadline = Date().addingTimeInterval(10)
+                while old.isRunning && Date() < deadline && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            await self?.startOrAdopt()
         }
     }
 
     /// Stops the backend child process (terminate, SIGKILL after 5s).
+    /// No-op when we adopted an already-running server (process == nil).
     func shutdown() {
         healthTask?.cancel()
         healthTask = nil
+        startRequested = false
         guard let proc = process else { return }
         process = nil
         if proc.isRunning {
@@ -82,30 +85,74 @@ final class BackendManager: ObservableObject {
         }
     }
 
-    private func waitForHealthy() async {
+    /// Adopts a backend that's already answering (orphaned by an earlier app
+    /// crash, or started by hand) instead of spawning a competing server
+    /// that would die on the busy port.
+    private func startOrAdopt() async {
+        if await isHealthy() {
+            await MainActor.run {
+                self.state = .ready
+                self.statusMessage = "Backend ready on 127.0.0.1:7861 (already running)"
+            }
+            return
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: Self.repoDir + "/venv/bin/python")
+        proc.arguments = [Self.repoDir + "/api.py"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: Self.repoDir)
+        // GUI-launched apps get a minimal PATH without Homebrew. The backend
+        // resolves ffmpeg itself, but give the child a sane PATH regardless.
+        var env = ProcessInfo.processInfo.environment
+        let brewBin = "/opt/homebrew/bin:/usr/local/bin"
+        env["PATH"] = brewBin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        proc.environment = env
+        // Never attach an unread Pipe: uvicorn logs every request and a
+        // filled 64KB pipe buffer would block the child forever.
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            await MainActor.run {
+                self.startRequested = false
+                self.state = .failed("Could not launch backend process: \(error.localizedDescription)")
+            }
+            return
+        }
+        await MainActor.run { self.process = proc }
+        await waitForHealthy(proc: proc)
+    }
+
+    private func isHealthy() async -> Bool {
         let url = Self.apiBase.appendingPathComponent("api/health")
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  json["ok"] as? Bool == true else { return false }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func waitForHealthy(proc: Process) async {
         let deadline = Date().addingTimeInterval(180)
         while Date() < deadline {
             if Task.isCancelled { return }
-            if let proc = process, !proc.isRunning {
+            if !proc.isRunning {
                 await MainActor.run {
+                    self.startRequested = false
                     self.state = .failed("The backend process exited before becoming healthy.")
                 }
                 return
             }
-            do {
-                let (data, response) = try await URLSession.shared.data(from: url)
-                if let http = response as? HTTPURLResponse, http.statusCode == 200,
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   json["ok"] as? Bool == true {
-                    await MainActor.run {
-                        self.state = .ready
-                        self.statusMessage = "Backend ready on 127.0.0.1:7861"
-                    }
-                    return
+            if await isHealthy() {
+                await MainActor.run {
+                    self.state = .ready
+                    self.statusMessage = "Backend ready on 127.0.0.1:7861"
                 }
-            } catch {
-                // not up yet; keep polling
+                return
             }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }

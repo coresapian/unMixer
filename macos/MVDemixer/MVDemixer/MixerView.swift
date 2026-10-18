@@ -90,12 +90,15 @@ final class MixerModel: ObservableObject {
         timeObserver = player?.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.15, preferredTimescale: 600),
             queue: .main) { [weak self] t in
-            guard let self else { return }
-            let s = CMTimeGetSeconds(t)
-            guard s.isFinite else { return }
-            self.currentTime = s
-            if self.duration > 0, s >= self.duration - 0.05 {
-                self.pause()
+            // Runs on .main (queue above), so this is sound.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let s = CMTimeGetSeconds(t)
+                guard s.isFinite else { return }
+                self.currentTime = s
+                if self.duration > 0, s >= self.duration - 0.05 {
+                    self.pause()
+                }
             }
         }
     }
@@ -316,7 +319,7 @@ struct MixerView: View {
             Text(timeString(model.duration))
                 .font(.caption).monospacedDigit()
         }
-        .onChange(of: model.currentTime) { t in
+        .onChange(of: model.currentTime) { _, t in
             if !scrubbing { scrub = t }
         }
     }
@@ -336,7 +339,7 @@ struct MixerView: View {
                     Text(ch.title)
                         .frame(width: 60, alignment: .leading)
                     Slider(value: $ch.level, in: 0...1) { Text(ch.title) }
-                        .onChange(of: ch.level) { v in
+                        .onChange(of: ch.level) { _, v in
                             model.setLevel(ch.key, v)
                         }
                     Text("\(Int(ch.level * 100))%")
