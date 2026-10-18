@@ -67,11 +67,29 @@ def get_model():
     return _model
 
 
+def _find_ffmpeg():
+    """ffmpeg usually lives in /opt/homebrew/bin, which GUI-launched apps
+    (Finder, .app bundles) do not have on PATH. Resolve it to an absolute
+    path so the backend works no matter how it was launched."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+FFMPEG = _find_ffmpeg()
+
+
 def extract_audio(video_path, workdir):
     """Extract 44.1kHz stereo WAV from any video/audio file via ffmpeg."""
     wav_path = os.path.join(workdir, "mixture.wav")
+    if FFMPEG is None:
+        raise gr.Error("ffmpeg was not found on this Mac. Install it with: brew install ffmpeg")
     cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
         "-i", video_path, "-vn", "-ac", "2", "-ar", "44100", wav_path,
     ]
     try:

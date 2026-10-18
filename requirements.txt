@@ -8,3 +8,6 @@ soundfile==0.14.0
 numpy==2.5.4
 scipy==1.18.1
 tqdm==4.70.1
+fastapi==0.143.3
+uvicorn==0.54.0
+python-multipart==0.0.32

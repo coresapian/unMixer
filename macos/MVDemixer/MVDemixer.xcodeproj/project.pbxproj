@@ -1,0 +1,229 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A1B2C3D4E5F60031 /* DemixerApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60021 /* DemixerApp.swift */; };
+		A1B2C3D4E5F60032 /* BackendManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60022 /* BackendManager.swift */; };
+		A1B2C3D4E5F60033 /* DemixerClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60023 /* DemixerClient.swift */; };
+		A1B2C3D4E5F60034 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60024 /* ContentView.swift */; };
+		A1B2C3D4E5F60036 /* MixerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60026 /* MixerView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A1B2C3D4E5F60021 /* DemixerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemixerApp.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60022 /* BackendManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackendManager.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60023 /* DemixerClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemixerClient.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60024 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60026 /* MixerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MixerView.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60025 /* MVDemixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MVDemixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A1B2C3D4E5F60013 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A1B2C3D4E5F60002 /* MVDemixer */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F60003 /* Sources */,
+				A1B2C3D4E5F60004 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F60003 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F60021 /* DemixerApp.swift */,
+				A1B2C3D4E5F60022 /* BackendManager.swift */,
+				A1B2C3D4E5F60023 /* DemixerClient.swift */,
+				A1B2C3D4E5F60024 /* ContentView.swift */,
+				A1B2C3D4E5F60026 /* MixerView.swift */,
+			);
+			name = Sources;
+			path = MVDemixer;
+			sourceTree = "<group>";
+		};
+		A1B2C3D4E5F60004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F60025 /* MVDemixer.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1B2C3D4E5F60010 /* MVDemixer */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "MVDemixer" */;
+			buildPhases = (
+				A1B2C3D4E5F60011 /* Sources */,
+				A1B2C3D4E5F60013 /* Frameworks */,
+				A1B2C3D4E5F60012 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MVDemixer;
+			productName = MVDemixer;
+			productReference = A1B2C3D4E5F60025 /* MVDemixer.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A1B2C3D4E5F60001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = A1B2C3D4E5F60041 /* Build configuration list for PBXProject "MVDemixer" */;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+			);
+			mainGroup = A1B2C3D4E5F60002;
+			productRefGroup = A1B2C3D4E5F60004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A1B2C3D4E5F60010 /* MVDemixer */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1B2C3D4E5F60012 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1B2C3D4E5F60011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1B2C3D4E5F60031 /* DemixerApp.swift in Sources */,
+				A1B2C3D4E5F60032 /* BackendManager.swift in Sources */,
+				A1B2C3D4E5F60033 /* DemixerClient.swift in Sources */,
+				A1B2C3D4E5F60034 /* ContentView.swift in Sources */,
+				A1B2C3D4E5F60036 /* MixerView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A1B2C3D4E5F60051 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A1B2C3D4E5F60052 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		A1B2C3D4E5F60053 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = MVDemixer;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.mvdemixer";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A1B2C3D4E5F60054 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = MVDemixer;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.mvdemixer";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A1B2C3D4E5F60041 /* Build configuration list for PBXProject "MVDemixer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1B2C3D4E5F60051 /* Debug */,
+				A1B2C3D4E5F60052 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "MVDemixer" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1B2C3D4E5F60053 /* Debug */,
+				A1B2C3D4E5F60054 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A1B2C3D4E5F60001 /* Project object */;
+}
