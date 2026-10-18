@@ -39,19 +39,19 @@ final class DemixJob: ObservableObject, Identifiable {
 struct ContentView: View {
     @EnvironmentObject private var backend: BackendManager
     @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var persistence: PersistenceController
     @Environment(\.openWindow) private var openWindow
     @State private var jobs: [DemixJob] = []
     @State private var isTargeted = false
     @State private var errorText: String?
     @State private var pollTask: Task<Void, Never>?
-    @State private var didPreloadDefault = false
-
-    /// Default video, demixed automatically on launch when present.
-    private let defaultVideoPath = "/Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4"
+    /// Job ids already persisted to the Library (session-local; the job list
+    /// itself doesn't survive restarts, so no cross-launch dedupe needed).
+    @State private var recordedJobIDs = Set<String>()
 
     var body: some View {
         VStack(spacing: 0) {
-            backendBanner
+            statusLight
             Divider()
             if jobs.isEmpty {
                 emptyState
@@ -67,17 +67,17 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Choose File…") { chooseFiles() }
-                    .disabled(!backendIsReady)
+                HStack {
+                    AccountStatusView()
+                    Button("Choose File…") { chooseFiles() }
+                        .disabled(!backendIsReady)
+                }
             }
         }
         .frame(minWidth: 680, minHeight: 480)
         .onAppear {
             if case .starting = backend.state { backend.start() }
             startPolling()
-        }
-        .onChange(of: backendIsReady) { _, ready in
-            if ready { preloadDefaultVideo() }
         }
         .onDisappear { pollTask?.cancel() }
         .alert("Error", isPresented: errorBinding) {
@@ -104,38 +104,61 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Backend banner
+    // MARK: - Status light
 
     private var backendIsReady: Bool {
         if case .ready = backend.state { return true }
         return false
     }
 
-    @ViewBuilder
-    private var backendBanner: some View {
+    private var isWorking: Bool {
+        jobs.contains(where: { $0.isActive })
+    }
+
+    /// A single status dot, no visible label (VoiceOver gets one).
+    /// Green = backend ready, pulsing yellow = work in flight,
+    /// red = not ready / failed (click the red dot to retry).
+    private var statusLight: some View {
+        HStack {
+            Spacer()
+            statusDot
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var statusColor: Color {
         switch backend.state {
-        case .starting:
-            HStack {
-                ProgressView().scaleEffect(0.8)
-                Text(backend.statusMessage)
-                Spacer()
-            }.padding(8)
-        case .ready:
-            HStack {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("Backend ready — drop a video to demix")
-                Spacer()
-            }.padding(8)
-        case .failed(let msg):
-            HStack {
-                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-                VStack(alignment: .leading) {
-                    Text("Backend failed to start").fontWeight(.semibold)
-                    Text(msg).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Retry") { backend.retry() }
-            }.padding(8)
+        case .ready: isWorking ? .yellow : .green
+        case .starting, .failed: .red
+        }
+    }
+
+    private var statusLabel: String {
+        switch backend.state {
+        case .ready: isWorking ? "Processing" : "Backend ready"
+        case .starting: "Backend starting"
+        case .failed: "Backend failed"
+        }
+    }
+
+    @ViewBuilder
+    private var statusDot: some View {
+        let dot = Circle()
+            .fill(statusColor)
+            .frame(width: 10, height: 10)
+            .accessibilityLabel(statusLabel)
+        if case .failed = backend.state {
+            Button(action: { backend.retry() }) { dot }
+                .buttonStyle(.plain)
+        } else if isWorking, case .ready = backend.state {
+            dot.phaseAnimator([1.0, 0.35]) { content, phase in
+                content.opacity(phase)
+            } animation: { _ in
+                .easeInOut(duration: 0.8)
+            }
+        } else {
+            dot
         }
     }
 
@@ -158,14 +181,6 @@ struct ContentView: View {
     }
 
     // MARK: - Uploads
-
-    private func preloadDefaultVideo() {
-        guard !didPreloadDefault else { return }
-        didPreloadDefault = true
-        let url = URL(fileURLWithPath: defaultVideoPath)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        enqueueUpload(url)
-    }
 
     private func enqueueUpload(_ url: URL) {
         Task { @MainActor in
@@ -211,12 +226,21 @@ struct ContentView: View {
         for job in jobs where job.isActive {
             do {
                 let st = try await DemixerClient.shared.status(jobID: job.id)
+                let wasActive = job.isActive
                 job.status = st.status
                 job.progress = st.progress
                 job.message = st.message
                 job.stems = st.stems
                 job.jobDir = st.jobDir
                 if st.status == "error" { job.isFailed = true }
+                // A finished job joins the persistent Library exactly once.
+                if st.status == "done", wasActive,
+                   !recordedJobIDs.contains(job.id) {
+                    recordedJobIDs.insert(job.id)
+                    persistence.addRecord(videoName: job.filename,
+                                          jobDir: URL(fileURLWithPath: st.jobDir),
+                                          duration: st.duration)
+                }
             } catch {
                 // transient hiccup; keep last known state
             }
@@ -253,8 +277,16 @@ struct ContentView: View {
     }
 
     private func openMixer(_ job: DemixJob) {
-        appState.mixerJob = job
-        openWindow(id: "mixer")
+        // fromJob touches @MainActor DemixJob state; hop there explicitly.
+        Task { @MainActor in
+            switch MixSource.fromJob(job) {
+            case .success(let source):
+                appState.mixerSource = source
+                openWindow(id: "mixer")
+            case .failure(let error):
+                errorText = error.message
+            }
+        }
     }
 }
 
@@ -275,7 +307,14 @@ struct JobRow: View {
                 Spacer()
                 Text(job.statusText).font(.caption).foregroundStyle(.secondary)
             }
-            if job.isActive {
+            if job.status == "queued" {
+                // Waiting on the demixer lock: honest spinner, no progress bar.
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.7)
+                    Text(job.message).font(.caption).foregroundStyle(.secondary)
+                }
+            } else if job.isActive {
                 ProgressView(value: job.progress) {
                     Text(job.message).font(.caption)
                 }

@@ -113,3 +113,47 @@ original upload, three channel strips (dialog / music / effect — volume +
 mute via AVAudioEngine), transport with scrubber (seek re-syncs the stems),
 and **Export…** which bakes the chosen levels into a new video with ffmpeg
 (amix, -c:v copy, -c:a aac).
+
+## App Store distribution (2026-10-17)
+
+The app is structured for the Mac App Store: Core Data + CloudKit persistence
+(DemixRecord library, audio stays local), client-side Sign in with Apple /
+Google (PKCE, no server), first-launch sign-in gate with skip, sandbox +
+iCloud + Apple-sign-in entitlements (`macos/MVDemixer/MVDemixer/MVDemixer.entitlements`,
+wired into Debug AND Release), Google OAuth callback scheme
+(`com.coresapian.mvdemixer`, via INFOPLIST_KEY_CFBundleURLTypes).
+
+### David's manual steps (can't be done over SSH)
+
+1. **CloudKit container**: developer portal → Certificates, Identifiers &
+   Profiles → Identifiers → iCloud Containers → create
+   `iCloud.com.coresapian.mvdemixer`; on the App ID
+   (`com.coresapian.mvdemixer`) enable the iCloud capability with CloudKit
+   checked. (The container id lives in ONE constant,
+   `kCloudKitContainerID` in Persistence.swift.)
+2. **Google OAuth client**: Google Cloud Console → APIs & Services →
+   Credentials → Create Credentials → OAuth client ID → application type
+   "iOS" (Google's type for Apple platforms). Add
+   `com.coresapian.mvdemixer:/oauth2redirect` as an authorized redirect URI,
+   then paste the client ID into `GOOGLE_CLIENT_ID` in AuthManager.swift.
+   (Until then, Google sign-in shows a "not configured" message; Apple
+   sign-in works as soon as the app is signed with the capability.)
+3. **Archive + submit**: open `macos/MVDemixer/MVDemixer.xcodeproj` in Xcode
+   on the Mac, pick the MVDemixer scheme → Product → Archive → Distribute
+   App → Mac App Store. Must run in his local Terminal/Xcode — SSH can't
+   reach the login keychain.
+
+### Known packaging work before submission
+
+- The app currently spawns the repo's `venv/bin/python` for the backend.
+  Under the App Store sandbox that path is unreachable — the Python
+  runtime + torch + model must be BUNDLED inside the .app (e.g. under
+  `Contents/Resources`) and BackendManager's `repoDir` repointed at the
+  bundle. Local unsigned builds are unaffected (entitlements inert with
+  CODE_SIGNING_ALLOWED=NO).
+- CloudKit sync of records activates only in the signed build with the
+  container from step 1. The app detects the missing entitlement at
+  runtime and uses a plain local SQLite store instead (verified: no crash).
+- v1 syncs RECORDS only; audio files stay on the Mac that made them. A
+  record synced to a second Mac appears in its Library with "Files not on
+  this Mac" until file sync is added.

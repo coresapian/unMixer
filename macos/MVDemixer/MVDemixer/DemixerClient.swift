@@ -13,6 +13,7 @@ struct JobStatus: Decodable {
     let status: String
     let progress: Double
     let message: String
+    let duration: Double
     let stems: [StemInfo]
 }
 

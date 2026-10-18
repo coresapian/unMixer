@@ -5,3 +5,4 @@ results/
 .DS_Store
 *.pyc
 macos/build/
+macos/package/bin/
