@@ -32,12 +32,19 @@ REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO_DIR)
 import app as gui  # reuses extract_audio, get_model, OUTPUT_ROOT, MAX_DURATION_S
 
+# Job outputs root. The macOS app points this at its Application Support
+# container via MVDEMIXER_OUTPUTS so demixes persist outside the repo;
+# default keeps the historical repo-local outputs/ (used by the Gradio GUI).
+OUTPUTS_ROOT = os.environ.get("MVDEMIXER_OUTPUTS") or gui.OUTPUT_ROOT
+os.makedirs(OUTPUTS_ROOT, exist_ok=True)
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 import uvicorn
 
 HOST = "127.0.0.1"
-PORT = 7861
+# The app launcher may override via env (e.g. testing alongside another copy).
+PORT = int(os.environ.get("MVDEMIXER_PORT", "7861"))
 
 STEM_NAMES = ("dialog", "music", "effect")
 
@@ -56,6 +63,7 @@ def _job_view(job_id, job):
         "status": job["status"],          # queued|extracting|demixing|done|error
         "progress": job["progress"],      # 0.0 - 1.0
         "message": job["message"],
+        "duration": job.get("duration", 0.0),
         "stems": [
             {"name": name, "url": f"/api/jobs/{job_id}/stems/{name}.wav"}
             for name in STEM_NAMES
@@ -89,6 +97,8 @@ def _run_job(job_id, job):
             dur = sf.info(wav_path).duration
         except Exception:
             raise RuntimeError("Could not read the extracted audio - the upload may be corrupt.")
+        with _jobs_lock:
+            job["duration"] = dur
         if dur < 1:
             raise RuntimeError("Extracted audio is shorter than 1 second - nothing to demix.")
         if dur > gui.MAX_DURATION_S:
@@ -99,15 +109,16 @@ def _run_job(job_id, job):
             )
 
         with _jobs_lock:
-            job["status"] = "demixing"
+            job["status"] = "queued"
             job["progress"] = 0.15
-            job["message"] = "Loading demix model..."
+            job["message"] = "Waiting for the demixer \u2014 another job is running\u2026"
         model = gui.get_model()
 
-        with _jobs_lock:
-            job["progress"] = 0.5
-            job["message"] = f"Demixing {dur:.1f}s of audio on {model.device}..."
         with gui.demix_lock():
+            with _jobs_lock:
+                job["status"] = "demixing"
+                job["progress"] = 0.5
+                job["message"] = f"Demixing {dur:.1f}s of audio on {model.device}..."
             audio, sr = librosa.load(wav_path, mono=False, sr=44100)
             if len(audio.shape) == 1:
                 audio = np.stack([audio, audio], axis=0)
@@ -147,7 +158,7 @@ async def create_job(file: UploadFile = File(...)):
     ext = "".join(c for c in os.path.splitext(original)[1] if c.isalnum())[:8]
     ext = ("." + ext) if ext else ""
     job_id = uuid.uuid4().hex[:12]
-    job_dir = tempfile.mkdtemp(prefix=f"{base}_", dir=gui.OUTPUT_ROOT)
+    job_dir = tempfile.mkdtemp(prefix=f"{base}_", dir=OUTPUTS_ROOT)
     upload_path = os.path.join(job_dir, "upload" + ext)
     try:
         with open(upload_path, "wb") as f:

@@ -43,8 +43,14 @@ DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 _model = None
 _model_lock = threading.Lock()
 
-_DEMIX_LOCK_PATH = os.path.join(OUTPUT_ROOT, ".demix.lock")
 _demix_thread_lock = threading.Lock()
+
+
+def _demix_lock_path():
+    # Honor the same override api.py uses, so both entry points serialize
+    # against each other even when the API's outputs moved.
+    return os.path.join(os.environ.get("MVDEMIXER_OUTPUTS") or OUTPUT_ROOT,
+                        ".demix.lock")
 
 
 @contextlib.contextmanager
@@ -56,7 +62,7 @@ def demix_lock():
     only one demix runs at a time anywhere on this machine.
     """
     with _demix_thread_lock:
-        with open(_DEMIX_LOCK_PATH, "w") as fh:
+        with open(_demix_lock_path(), "w") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
                 yield
@@ -93,6 +99,16 @@ def _find_ffmpeg():
     """ffmpeg usually lives in /opt/homebrew/bin, which GUI-launched apps
     (Finder, .app bundles) do not have on PATH. Resolve it to an absolute
     path so the backend works no matter how it was launched."""
+    # Inside the .app bundle the Swift launcher sets MVDEMIXER_BUNDLE_BIN;
+    # otherwise probe bin/ffmpeg next to this file (Resources/backend layout).
+    bundle_bin = os.environ.get("MVDEMIXER_BUNDLE_BIN")
+    if bundle_bin:
+        cand = os.path.join(bundle_bin, "ffmpeg")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "ffmpeg")
+    if os.path.isfile(here) and os.access(here, os.X_OK):
+        return here
     found = shutil.which("ffmpeg")
     if found:
         return found

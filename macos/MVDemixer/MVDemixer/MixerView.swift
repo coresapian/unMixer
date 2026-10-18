@@ -2,6 +2,74 @@ import SwiftUI
 import AVKit
 import AVFoundation
 
+// MARK: - Mix source
+
+/// Everything the mixer needs: the video plus its three stems.
+/// Built either from a finished live job (MixSource.fromJob) or from a
+/// persisted Library record (DemixRecord.mixSource()).
+/// Why a MixSource couldn't be built. Carries a human-readable message.
+struct MixSourceError: Error, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+struct MixSource: Identifiable {
+    let id: String
+    let baseName: String
+    let videoURL: URL
+    let dialogURL: URL
+    let musicURL: URL
+    let effectURL: URL
+    /// Channel levels (0...1) used to prefill the strips: 0.8 for fresh jobs,
+    /// the record's last-used levels when reopened from the Library.
+    var initialLevels: (dialog: Double, music: Double, effect: Double) = (0.8, 0.8, 0.8)
+    /// Library record id when opened from the Library (nil for live jobs).
+    var recordID: UUID?
+
+    func stemURL(for key: String) -> URL {
+        switch key {
+        case "dialog": return dialogURL
+        case "music": return musicURL
+        default: return effectURL
+        }
+    }
+
+    /// Builds a source from a finished live job by scanning its job dir.
+    /// Stems are matched by filename suffix, not by reconstructed name, so
+    /// this keeps working when api.py sanitizes odd upload filenames.
+    @MainActor
+    static func fromJob(_ job: DemixJob) -> Result<MixSource, MixSourceError> {
+        let dir = URL(fileURLWithPath: job.jobDir)
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) else {
+            return .failure(MixSourceError(message: "Job folder not found:\n\(job.jobDir)"))
+        }
+        guard let videoURL = items.first(
+            where: { $0.lastPathComponent.hasPrefix("upload.") }) else {
+            return .failure(MixSourceError(message: "Missing video (upload.*) in job folder:\n\(job.jobDir)"))
+        }
+        var missing: [String] = []
+        func stem(_ key: String) -> URL? {
+            if let url = items.first(
+                where: { $0.lastPathComponent.hasSuffix("_\(key).wav") }) {
+                return url
+            }
+            missing.append("\(key).wav")
+            return nil
+        }
+        guard let dialogURL = stem("dialog"),
+              let musicURL = stem("music"),
+              let effectURL = stem("effect") else {
+            return .failure(MixSourceError(message: "Missing files in job folder:\n" + missing.joined(separator: "\n")))
+        }
+        let base = (job.filename as NSString).deletingPathExtension
+        return .success(MixSource(id: job.id, baseName: base, videoURL: videoURL,
+                                  dialogURL: dialogURL, musicURL: musicURL,
+                                  effectURL: effectURL))
+    }
+}
+
 // MARK: - Mixer model
 
 @MainActor
@@ -9,17 +77,13 @@ final class MixerModel: ObservableObject {
     struct Channel: Identifiable {
         let key: String          // dialog | music | effect
         let title: String
-        var level: Double = 0.8  // 0...1
+        var level: Double        // 0...1
         var muted: Bool = false
         var id: String { key }
         var effectiveLevel: Double { muted ? 0 : level }
     }
 
-    @Published var channels: [Channel] = [
-        Channel(key: "dialog", title: "Dialog"),
-        Channel(key: "music", title: "Music"),
-        Channel(key: "effect", title: "Effect"),
-    ]
+    @Published var channels: [Channel]
     @Published var isPlaying = false
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
@@ -29,44 +93,34 @@ final class MixerModel: ObservableObject {
 
     private(set) var player: AVPlayer?
 
-    private let job: DemixJob
+    private let source: MixSource
     private let engine = AVAudioEngine()
     private var nodes: [String: AVAudioPlayerNode] = [:]
     private var files: [String: AVAudioFile] = [:]
-    private var videoURL: URL?
     private var timeObserver: Any?
 
-    init(job: DemixJob) {
-        self.job = job
-        let dir = URL(fileURLWithPath: job.jobDir)
-        let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: nil) else {
-            loadError = "Job folder not found:\n\(job.jobDir)"
-            return
-        }
-        let base = (job.filename as NSString).deletingPathExtension
-        videoURL = items.first { $0.lastPathComponent.hasPrefix("upload.") }
-        var missing: [String] = []
-        if videoURL == nil { missing.append("video (upload.*)") }
-        for ch in channels where
-            !fm.fileExists(atPath: dir.appendingPathComponent(
-                "\(base)_\(ch.key).wav").path) {
-            missing.append("\(ch.key).wav")
-        }
-        if !missing.isEmpty {
-            loadError = "Missing files in job folder:\n" + missing.joined(separator: "\n")
-            return
-        }
-        player = AVPlayer(url: videoURL!)
-        setupEngine(dir: dir, base: base)
+    init(source: MixSource) {
+        self.source = source
+        let lv = source.initialLevels
+        channels = [
+            Channel(key: "dialog", title: "Dialog", level: lv.dialog),
+            Channel(key: "music", title: "Music", level: lv.music),
+            Channel(key: "effect", title: "Effect", level: lv.effect),
+        ]
+        player = AVPlayer(url: source.videoURL)
+        setupEngine()
         observeTime()
     }
 
-    private func setupEngine(dir: URL, base: String) {
+    /// Current channel levels, so the Library record can remember them.
+    func currentLevels() -> (dialog: Double, music: Double, effect: Double) {
+        (channels[0].level, channels[1].level, channels[2].level)
+    }
+
+    private func setupEngine() {
         do {
             for ch in channels {
-                let url = dir.appendingPathComponent("\(base)_\(ch.key).wav")
+                let url = source.stemURL(for: ch.key)
                 let file = try AVAudioFile(forReading: url)
                 let node = AVAudioPlayerNode()
                 engine.attach(node)
@@ -187,12 +241,9 @@ final class MixerModel: ObservableObject {
     }
 
     func exportMix(to dest: URL) {
-        guard let videoURL else { return }
         isExporting = true
         exportMessage = "Mixing…"
         let ffmpeg = Self.resolveFFmpeg()
-        let dir = URL(fileURLWithPath: job.jobDir)
-        let base = (job.filename as NSString).deletingPathExtension
         let vol = Dictionary(uniqueKeysWithValues:
             channels.map { ($0.key, $0.effectiveLevel) })
         let volD: Double = vol["dialog"] ?? 0.8
@@ -203,10 +254,10 @@ final class MixerModel: ObservableObject {
             + "[3:a]volume=\(volE)[e];"
             + "[d][m][e]amix=inputs=3:duration=longest:dropout_transition=0[a]"
         var args: [String] = ["-hide_banner", "-loglevel", "error", "-y"]
-        args += ["-i", videoURL.path]
-        args += ["-i", dir.appendingPathComponent("\(base)_dialog.wav").path]
-        args += ["-i", dir.appendingPathComponent("\(base)_music.wav").path]
-        args += ["-i", dir.appendingPathComponent("\(base)_effect.wav").path]
+        args += ["-i", source.videoURL.path]
+        args += ["-i", source.dialogURL.path]
+        args += ["-i", source.musicURL.path]
+        args += ["-i", source.effectURL.path]
         args += ["-filter_complex", filter]
         args += ["-map", "0:v", "-map", "[a]"]
         args += ["-c:v", "copy", "-c:a", "aac", "-shortest"]
@@ -261,11 +312,11 @@ struct MixerView: View {
     @State private var scrub: Double = 0
     @State private var scrubbing = false
 
-    private let baseName: String
+    private let source: MixSource
 
-    init(job: DemixJob) {
-        _model = StateObject(wrappedValue: MixerModel(job: job))
-        baseName = (job.filename as NSString).deletingPathExtension
+    init(source: MixSource) {
+        self.source = source
+        _model = StateObject(wrappedValue: MixerModel(source: source))
     }
 
     var body: some View {
@@ -287,7 +338,15 @@ struct MixerView: View {
         }
         .padding()
         .frame(minWidth: 600, minHeight: 680)
-        .onDisappear { model.teardown() }
+        .onDisappear {
+            model.teardown()
+            // Remember the channel levels on the Library record.
+            if let recordID = source.recordID {
+                let lv = model.currentLevels()
+                PersistenceController.shared.updateMixLevels(
+                    for: recordID, dialog: lv.dialog, music: lv.music, effect: lv.effect)
+            }
+        }
     }
 
     private var videoSection: some View {
@@ -368,7 +427,7 @@ struct MixerView: View {
     private func showExporter() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.mpeg4Movie]
-        panel.nameFieldStringValue = "\(baseName)_mix.mp4"
+        panel.nameFieldStringValue = "\(source.baseName)_mix.mp4"
         panel.begin { response in
             guard response == .OK, let dest = panel.url else { return }
             model.exportMix(to: dest)
