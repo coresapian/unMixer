@@ -4,3 +4,4 @@ outputs/
 results/
 .DS_Store
 *.pyc
+macos/build/

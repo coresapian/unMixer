@@ -51,3 +51,57 @@ Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/
   output dir is deleted.
 - Test artifacts left in the repo: `test_mix.wav`, `test_video.mp4`, `results/`,
   `outputs/` — delete if you want a clean tree.
+
+## REST API backend (2026-10-17)
+
+`api.py` serves the same pipeline over HTTP (localhost only) for the native app.
+
+```bash
+./start-api.sh   # serves http://127.0.0.1:7861
+```
+
+- `GET /api/health` → `{"ok": true}`
+- `POST /api/jobs` (multipart field `file`) → `{"job_id": ...}`
+- `GET /api/jobs/{id}` → status / progress / stem URLs
+- `GET /api/jobs/{id}/stems/{dialog|music|effect}.wav` → wav download
+- Jobs run in background threads; failures report `status: error` and clean up.
+
+## Native macOS app (2026-10-17)
+
+`macos/MVDemixer/` — hand-written Xcode project (macOS 14+, SwiftUI,
+`com.coresapian.mvdemixer`, no third-party deps). The app spawns `./start-api.sh`s
+## REST API backend (2026-10-17)
+
+api.py serves the same pipeline over HTTP (localhost only) for the native app.
+
+    ./start-api.sh   # serves http://127.0.0.1:7861
+
+- GET /api/health -> {"ok": true}
+- POST /api/jobs (multipart field "file") -> {"job_id": ...}
+- GET /api/jobs/{id} -> status / progress / stem URLs
+- GET /api/jobs/{id}/stems/{dialog|music|effect}.wav -> wav download
+- Jobs run in background threads; failures report status "error" and clean up.
+
+## Native macOS app (2026-10-17, uncommitted)
+
+macos/MVDemixer/ — hand-written Xcode project (macOS 14+, SwiftUI,
+com.coresapian.mvdemixer, no third-party deps). The app spawns the api.py
+backend as a child process on launch, polls /api/health until ready, and kills
+the child on quit. UI: drag-and-drop or Choose File, per-job progress, per-stem
+Save dialog + Reveal in Finder.
+
+Built app (unsigned Debug): macos/build/MVDemixer.app — double-click to run.
+Installed copy: /Applications/MVDemixer.app.
+Rebuild: open macos/MVDemixer/MVDemixer.xcodeproj in Xcode, or run:
+xcodebuild -project MVDemixer.xcodeproj -scheme MVDemixer CODE_SIGNING_ALLOWED=NO
+
+The default video /Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4
+is preloaded: it auto-demixes on launch when the file exists.
+
+### Mixer
+
+Completed jobs have a **Mix** button (own window): video playback of the
+original upload, three channel strips (dialog / music / effect — volume +
+mute via AVAudioEngine), transport with scrubber (seek re-syncs the stems),
+and **Export…** which bakes the chosen levels into a new video with ffmpeg
+(amix, -c:v copy, -c:a aac).

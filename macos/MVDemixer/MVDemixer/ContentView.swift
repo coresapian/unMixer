@@ -1,0 +1,307 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class DemixJob: ObservableObject, Identifiable {
+    let id: String
+    let filename: String
+    @Published var status: String = "queued"
+    @Published var progress: Double = 0.0
+    @Published var message: String = "Queued."
+    @Published var stems: [StemInfo] = []
+    @Published var jobDir: String = ""
+    @Published var isFailed = false
+
+    init(id: String, filename: String) {
+        self.id = id
+        self.filename = filename
+    }
+
+    var isDone: Bool { status == "done" }
+    var isActive: Bool { !isDone && !isFailed }
+
+    var baseName: String {
+        (filename as NSString).deletingPathExtension
+    }
+
+    var statusText: String {
+        switch status {
+        case "queued": return "Queued"
+        case "extracting": return "Extracting audio…"
+        case "demixing": return "Demixing…"
+        case "done": return "Done"
+        case "error": return "Failed"
+        default: return status.capitalized
+        }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var backend: BackendManager
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.openWindow) private var openWindow
+    @State private var jobs: [DemixJob] = []
+    @State private var isTargeted = false
+    @State private var errorText: String?
+    @State private var pollTask: Task<Void, Never>?
+    @State private var didPreloadDefault = false
+
+    /// Default video, demixed automatically on launch when present.
+    private let defaultVideoPath = "/Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4"
+
+    var body: some View {
+        VStack(spacing: 0) {
+            backendBanner
+            Divider()
+            if jobs.isEmpty {
+                emptyState
+            } else {
+                List {
+                    ForEach(jobs) { job in
+                        JobRow(job: job, onSaveStem: saveStem,
+                               onReveal: revealJob, onMix: openMixer)
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Choose File…") { chooseFiles() }
+                    .disabled(!backendIsReady)
+            }
+        }
+        .frame(minWidth: 680, minHeight: 480)
+        .onAppear {
+            if case .starting = backend.state { backend.start() }
+            startPolling()
+        }
+        .onChange(of: backendIsReady) { ready in
+            if ready { preloadDefaultVideo() }
+        }
+        .onDisappear { pollTask?.cancel() }
+        .alert("Error", isPresented: errorBinding) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(errorText ?? "Unknown error")
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
+            guard backendIsReady else { return false }
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in enqueueUpload(url) }
+                }
+            }
+            return true
+        }
+        .overlay {
+            if isTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(Color.accentColor, lineWidth: 3)
+                    .padding(8)
+            }
+        }
+    }
+
+    // MARK: - Backend banner
+
+    private var backendIsReady: Bool {
+        if case .ready = backend.state { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var backendBanner: some View {
+        switch backend.state {
+        case .starting:
+            HStack {
+                ProgressView().scaleEffect(0.8)
+                Text(backend.statusMessage)
+                Spacer()
+            }.padding(8)
+        case .ready:
+            HStack {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("Backend ready — drop a video to demix")
+                Spacer()
+            }.padding(8)
+        case .failed(let msg):
+            HStack {
+                Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                VStack(alignment: .leading) {
+                    Text("Backend failed to start").fontWeight(.semibold)
+                    Text(msg).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Retry") { backend.retry() }
+            }.padding(8)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "film")
+                .font(.system(size: 48))
+                .foregroundStyle(.secondary)
+            Text("Drop a video file here").font(.title2)
+            Text("Audio is extracted and split into dialog / music / effect stems.")
+                .foregroundStyle(.secondary)
+            Button("Choose File…") { chooseFiles() }
+                .disabled(!backendIsReady)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
+    }
+
+    // MARK: - Uploads
+
+    private func preloadDefaultVideo() {
+        guard !didPreloadDefault else { return }
+        didPreloadDefault = true
+        let url = URL(fileURLWithPath: defaultVideoPath)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        enqueueUpload(url)
+    }
+
+    private func enqueueUpload(_ url: URL) {
+        Task {
+            do {
+                let jobID = try await DemixerClient.shared.upload(fileURL: url)
+                jobs.append(DemixJob(id: jobID, filename: url.lastPathComponent))
+            } catch {
+                errorText = "Upload failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .audio]
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.begin { response in
+            guard response == .OK else { return }
+            for url in panel.urls {
+                enqueueUpload(url)
+            }
+        }
+    }
+
+    // MARK: - Polling
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task {
+            while !Task.isCancelled {
+                await refreshJobs()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private func refreshJobs() async {
+        for job in jobs where job.isActive {
+            do {
+                let st = try await DemixerClient.shared.status(jobID: job.id)
+                job.status = st.status
+                job.progress = st.progress
+                job.message = st.message
+                job.stems = st.stems
+                job.jobDir = st.jobDir
+                if st.status == "error" { job.isFailed = true }
+            } catch {
+                // transient hiccup; keep last known state
+            }
+        }
+    }
+
+    // MARK: - Stems
+
+    private func saveStem(_ stem: StemInfo, for job: DemixJob) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = "\(job.baseName)_\(stem.name).wav"
+        panel.begin { response in
+            guard response == .OK, let dest = panel.url else { return }
+            Task {
+                do {
+                    let tmp = try await DemixerClient.shared.downloadStem(
+                        jobID: job.id, stem: stem)
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        try FileManager.default.removeItem(at: dest)
+                    }
+                    try FileManager.default.moveItem(at: tmp, to: dest)
+                } catch {
+                    errorText = "Save failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func revealJob(_ job: DemixJob) {
+        guard !job.jobDir.isEmpty else { return }
+        NSWorkspace.shared.activateFileViewerSelecting(
+            [URL(fileURLWithPath: job.jobDir)])
+    }
+
+    private func openMixer(_ job: DemixJob) {
+        appState.mixerJob = job
+        openWindow(id: "mixer")
+    }
+}
+
+struct JobRow: View {
+    @ObservedObject var job: DemixJob
+    var onSaveStem: (StemInfo, DemixJob) -> Void
+    var onReveal: (DemixJob) -> Void
+    var onMix: (DemixJob) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "film").foregroundStyle(.secondary)
+                Text(job.filename)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                Text(job.statusText).font(.caption).foregroundStyle(.secondary)
+            }
+            if job.isActive {
+                ProgressView(value: job.progress) {
+                    Text(job.message).font(.caption)
+                }
+            } else if job.isFailed {
+                Text(job.message).font(.caption).foregroundStyle(.red)
+            } else {
+                Text(job.message).font(.caption).foregroundStyle(.secondary)
+            }
+            if job.isDone {
+                ForEach(job.stems) { stem in
+                    HStack {
+                        Image(systemName: "waveform").foregroundStyle(.secondary)
+                        Text("\(stem.name).wav").font(.callout)
+                        Spacer()
+                        Button("Save…") { onSaveStem(stem, job) }
+                            .buttonStyle(.link)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button("Mix") { onMix(job) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    Button("Reveal in Finder") { onReveal(job) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}

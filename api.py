@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""
+MVSEP-CDX23 REST API backend (localhost only).
+
+Serves the same demixing pipeline as the Gradio GUI (app.py) over HTTP so the
+native macOS app can upload videos, poll job progress, and download stems.
+
+Endpoints:
+  GET  /api/health
+  POST /api/jobs                                  multipart upload (field "file")
+  GET  /api/jobs/{job_id}
+  GET  /api/jobs/{job_id}/stems/{filename}        dialog.wav | music.wav | effect.wav
+
+Run:  ./start-api.sh
+URL:  http://127.0.0.1:7861   (localhost only)
+"""
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import uuid
+
+import numpy as np
+import soundfile as sf
+import librosa
+
+REPO_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, REPO_DIR)
+import app as gui  # reuses extract_audio, get_model, OUTPUT_ROOT, MAX_DURATION_S
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+import uvicorn
+
+HOST = "127.0.0.1"
+PORT = 7861
+
+STEM_NAMES = ("dialog", "music", "effect")
+
+api = FastAPI(title="MVSEP-CDX23 API")
+
+_jobs = {}
+_jobs_lock = threading.Lock()
+
+
+def _job_view(job_id, job):
+    return {
+        "job_id": job_id,
+        "filename": job["filename"],
+        "job_dir": job["job_dir"],
+        "status": job["status"],          # queued|extracting|demixing|done|error
+        "progress": job["progress"],      # 0.0 - 1.0
+        "message": job["message"],
+        "stems": [
+            {"name": name, "url": f"/api/jobs/{job_id}/stems/{name}.wav"}
+            for name in STEM_NAMES
+            if name in job["stems"]
+        ],
+    }
+
+
+def _fail(job_id, job, message):
+    with _jobs_lock:
+        job["status"] = "error"
+        job["progress"] = 0.0
+        job["message"] = message
+    print(f"[api] job {job_id} failed: {message}", flush=True)
+    shutil.rmtree(job["job_dir"], ignore_errors=True)
+
+
+def _run_job(job_id, job):
+    t_start = time.time()
+    job_dir = job["job_dir"]
+    try:
+        with _jobs_lock:
+            job["status"] = "extracting"
+            job["progress"] = 0.05
+            job["message"] = "Extracting audio track with ffmpeg..."
+        try:
+            wav_path = gui.extract_audio(job["upload_path"], job_dir)
+        except Exception as e:  # gui raises gradio gr.Error; normalize to plain text
+            raise RuntimeError(str(e))
+        try:
+            dur = sf.info(wav_path).duration
+        except Exception:
+            raise RuntimeError("Could not read the extracted audio - the upload may be corrupt.")
+        if dur < 1:
+            raise RuntimeError("Extracted audio is shorter than 1 second - nothing to demix.")
+        if dur > gui.MAX_DURATION_S:
+            raise RuntimeError(
+                f"Audio is {dur / 3600:.1f}h long; this tool caps at 3h to avoid "
+                "running out of memory. Split it first, e.g.: "
+                "ffmpeg -i input.mp4 -ss 0 -t 10800 -c copy part1.mp4"
+            )
+
+        with _jobs_lock:
+            job["status"] = "demixing"
+            job["progress"] = 0.15
+            job["message"] = "Loading demix model..."
+        model = gui.get_model()
+
+        with _jobs_lock:
+            job["progress"] = 0.5
+            job["message"] = f"Demixing {dur:.1f}s of audio on {model.device}..."
+        audio, sr = librosa.load(wav_path, mono=False, sr=44100)
+        if len(audio.shape) == 1:
+            audio = np.stack([audio, audio], axis=0)
+        result, _ = model.separate_music_file(audio.T, sr)
+
+        stems = {}
+        for stem in STEM_NAMES:
+            out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
+            sf.write(out, result[stem], sr, subtype="PCM_16")
+            stems[stem] = out
+
+        elapsed = time.time() - t_start
+        with _jobs_lock:
+            job["stems"] = stems
+            job["status"] = "done"
+            job["progress"] = 1.0
+            job["message"] = (
+                f"Done in {elapsed:.0f}s - demixed {dur:.1f}s of audio on {model.device}."
+            )
+        print(f"[api] job {job_id} done in {elapsed:.1f}s", flush=True)
+    except Exception as e:
+        print(f"[api] job {job_id} ERROR:\n{traceback.format_exc()}", flush=True)
+        _fail(job_id, job, f"Demixing failed: {e}")
+
+
+@api.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@api.post("/api/jobs")
+async def create_job(file: UploadFile = File(...)):
+    original = os.path.basename(file.filename or "upload")
+    base = os.path.splitext(original)[0] or "upload"
+    ext = "".join(c for c in os.path.splitext(original)[1] if c.isalnum())[:8]
+    ext = ("." + ext) if ext else ""
+    job_id = uuid.uuid4().hex[:12]
+    job_dir = tempfile.mkdtemp(prefix=f"{base}_", dir=gui.OUTPUT_ROOT)
+    upload_path = os.path.join(job_dir, "upload" + ext)
+    try:
+        with open(upload_path, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+    except Exception as e:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(400, f"Could not save upload: {e}")
+    job = {
+        "filename": original,
+        "base": base,
+        "job_dir": job_dir,
+        "upload_path": upload_path,
+        "status": "queued",
+        "progress": 0.0,
+        "message": "Queued.",
+        "stems": {},
+    }
+    with _jobs_lock:
+        _jobs[job_id] = job
+    threading.Thread(target=_run_job, args=(job_id, job), daemon=True).start()
+    return {"job_id": job_id}
+
+
+@api.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Unknown job id")
+        return _job_view(job_id, job)
+
+
+@api.get("/api/jobs/{job_id}/stems/{filename}")
+def download_stem(job_id: str, filename: str):
+    if filename not in ("dialog.wav", "music.wav", "effect.wav"):
+        raise HTTPException(404, "Unknown stem")
+    name = filename[:-4]
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None or job["status"] != "done" or name not in job["stems"]:
+            raise HTTPException(404, "Stem not available")
+        path = job["stems"][name]
+        job_dir = os.path.realpath(job["job_dir"])
+    # belt-and-braces: the served file must live inside this job's dir
+    real = os.path.realpath(path)
+    if os.path.dirname(real) != job_dir or not os.path.isfile(real):
+        raise HTTPException(404, "Stem not available")
+    return FileResponse(real, media_type="audio/wav",
+                        filename=f"{job['base']}_{filename}")
+
+
+if __name__ == "__main__":
+    gui.get_model()  # warm-load so the first upload starts fast
+    print(f"[api] serving on http://{HOST}:{PORT}", flush=True)
+    uvicorn.run(api, host=HOST, port=PORT, log_level="warning")
