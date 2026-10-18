@@ -76,7 +76,7 @@ struct ContentView: View {
             if case .starting = backend.state { backend.start() }
             startPolling()
         }
-        .onChange(of: backendIsReady) { ready in
+        .onChange(of: backendIsReady) { _, ready in
             if ready { preloadDefaultVideo() }
         }
         .onDisappear { pollTask?.cancel() }
@@ -168,7 +168,7 @@ struct ContentView: View {
     }
 
     private func enqueueUpload(_ url: URL) {
-        Task {
+        Task { @MainActor in
             do {
                 let jobID = try await DemixerClient.shared.upload(fileURL: url)
                 jobs.append(DemixJob(id: jobID, filename: url.lastPathComponent))
@@ -196,9 +196,12 @@ struct ContentView: View {
 
     private func startPolling() {
         pollTask?.cancel()
-        pollTask = Task {
+        pollTask = Task { @MainActor in
             while !Task.isCancelled {
-                await refreshJobs()
+                // Don't pointlessly hit the backend when nothing is in flight.
+                if jobs.contains(where: { $0.isActive }) {
+                    await refreshJobs()
+                }
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
@@ -228,7 +231,7 @@ struct ContentView: View {
         panel.nameFieldStringValue = "\(job.baseName)_\(stem.name).wav"
         panel.begin { response in
             guard response == .OK, let dest = panel.url else { return }
-            Task {
+            Task { @MainActor in
                 do {
                     let tmp = try await DemixerClient.shared.downloadStem(
                         jobID: job.id, stem: stem)

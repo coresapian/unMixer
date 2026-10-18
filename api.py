@@ -16,6 +16,7 @@ URL:  http://127.0.0.1:7861   (localhost only)
 """
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -44,6 +45,7 @@ api = FastAPI(title="MVSEP-CDX23 API")
 
 _jobs = {}
 _jobs_lock = threading.Lock()
+_MAX_JOBS = 200  # bound the in-memory registry; job dirs on disk are kept
 
 
 def _job_view(job_id, job):
@@ -105,16 +107,17 @@ def _run_job(job_id, job):
         with _jobs_lock:
             job["progress"] = 0.5
             job["message"] = f"Demixing {dur:.1f}s of audio on {model.device}..."
-        audio, sr = librosa.load(wav_path, mono=False, sr=44100)
-        if len(audio.shape) == 1:
-            audio = np.stack([audio, audio], axis=0)
-        result, _ = model.separate_music_file(audio.T, sr)
+        with gui.demix_lock():
+            audio, sr = librosa.load(wav_path, mono=False, sr=44100)
+            if len(audio.shape) == 1:
+                audio = np.stack([audio, audio], axis=0)
+            result, _ = model.separate_music_file(audio.T, sr)
 
-        stems = {}
-        for stem in STEM_NAMES:
-            out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
-            sf.write(out, result[stem], sr, subtype="PCM_16")
-            stems[stem] = out
+            stems = {}
+            for stem in STEM_NAMES:
+                out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
+                sf.write(out, result[stem], sr, subtype="PCM_16")
+                stems[stem] = out
 
         elapsed = time.time() - t_start
         with _jobs_lock:
@@ -138,7 +141,9 @@ def health():
 @api.post("/api/jobs")
 async def create_job(file: UploadFile = File(...)):
     original = os.path.basename(file.filename or "upload")
-    base = os.path.splitext(original)[0] or "upload"
+    raw_base = os.path.splitext(original)[0] or "upload"
+    # keep the name filesystem- and header-safe (job dirs, stem files, downloads)
+    base = "".join(c if (c.isalnum() or c in "-_. ") else "_" for c in raw_base).strip()[:80] or "upload"
     ext = "".join(c for c in os.path.splitext(original)[1] if c.isalnum())[:8]
     ext = ("." + ext) if ext else ""
     job_id = uuid.uuid4().hex[:12]
@@ -166,6 +171,8 @@ async def create_job(file: UploadFile = File(...)):
     }
     with _jobs_lock:
         _jobs[job_id] = job
+        while len(_jobs) > _MAX_JOBS:
+            _jobs.pop(next(iter(_jobs)))  # oldest first; files on disk are kept
     threading.Thread(target=_run_job, args=(job_id, job), daemon=True).start()
     return {"job_id": job_id}
 
@@ -198,7 +205,25 @@ def download_stem(job_id: str, filename: str):
                         filename=f"{job['base']}_{filename}")
 
 
+def _ensure_port_free():
+    """Fail fast with a friendly message if the port is taken.
+
+    (uvicorn logs bind errors itself and exits, so check first instead of
+    relying on an exception from uvicorn.run.)
+    """
+    s = socket.socket()
+    try:
+        s.bind((HOST, PORT))
+    except OSError as e:
+        print(f"[api] could not bind {HOST}:{PORT} ({e}) - "
+              "is another copy already running?", flush=True)
+        sys.exit(1)
+    finally:
+        s.close()
+
+
 if __name__ == "__main__":
+    _ensure_port_free()
     gui.get_model()  # warm-load so the first upload starts fast
     print(f"[api] serving on http://{HOST}:{PORT}", flush=True)
     uvicorn.run(api, host=HOST, port=PORT, log_level="warning")
