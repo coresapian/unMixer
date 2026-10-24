@@ -15,8 +15,24 @@ enum BackendState: Equatable {
 final class BackendManager: ObservableObject {
     static let shared = BackendManager()
 
-    /// Absolute path to the experiment checkout on this Mac.
+    /// Absolute path to the experiment checkout on this Mac. Fallback only,
+    /// for dev runs of an app bundle that carries no bundled backend.
     static let repoDir = "/Users/core/coresapian_inc/Codebases/Experiments/MVSEP-CDX23"
+
+    /// Directory the backend is launched from: the copy bundled inside the
+    /// app (Contents/Resources/backend, staged at build time by
+    /// macos/package/bundle-backend.sh) when present, else the repo checkout.
+    static let backendDir: String = {
+        if let res = Bundle.main.resourceURL {
+            let bundled = res.appendingPathComponent("backend").path
+            let fm = FileManager.default
+            if fm.isExecutableFile(atPath: bundled + "/venv/bin/python"),
+               fm.fileExists(atPath: bundled + "/api.py") {
+                return bundled
+            }
+        }
+        return repoDir
+    }()
     static let apiBase = URL(string: "http://127.0.0.1:7861")!
 
     @Published private(set) var state: BackendState = .starting
@@ -97,14 +113,17 @@ final class BackendManager: ObservableObject {
             return
         }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: Self.repoDir + "/venv/bin/python")
-        proc.arguments = [Self.repoDir + "/api.py"]
-        proc.currentDirectoryURL = URL(fileURLWithPath: Self.repoDir)
+        proc.executableURL = URL(fileURLWithPath: Self.backendDir + "/venv/bin/python")
+        proc.arguments = [Self.backendDir + "/api.py"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: Self.backendDir)
         // GUI-launched apps get a minimal PATH without Homebrew. The backend
         // resolves ffmpeg itself, but give the child a sane PATH regardless.
         var env = ProcessInfo.processInfo.environment
         let brewBin = "/opt/homebrew/bin:/usr/local/bin"
         env["PATH"] = brewBin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        // Job outputs live in Application Support (see AppPaths) — never
+        // inside the app bundle (read-only once signed) or the checkout.
+        env["MVDEMIXER_OUTPUTS"] = AppPaths.outputsRoot.path
         proc.environment = env
         // Never attach an unread Pipe: uvicorn logs every request and a
         // filled 64KB pipe buffer would block the child forever.

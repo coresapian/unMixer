@@ -217,7 +217,7 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = MVDemixer;
+				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.mvdemixer</string></array></dict></array>";
@@ -238,7 +238,7 @@
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = MVDemixer;
+				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.mvdemixer</string></array></dict></array>";
