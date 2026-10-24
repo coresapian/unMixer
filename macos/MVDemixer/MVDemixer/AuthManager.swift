@@ -9,7 +9,7 @@ import Foundation
 /// Credentials → OAuth client ID → application type "iOS" (Google's type for
 /// Apple platforms). Add "com.coresapian.mvdemixer:/oauth2redirect" as an
 /// authorized redirect URI, then paste the client ID here.
-let GOOGLE_CLIENT_ID = "YOUR_GOOGLE_CLIENT_ID"
+let GOOGLE_CLIENT_ID = "180766485188-jl6v70rgfihp23nnjiqmnvt3j4fu21kr.apps.googleusercontent.com"
 
 /// Must match the CFBundleURLTypes entry wired via INFOPLIST_KEY_CFBundleURLTypes.
 let GOOGLE_REDIRECT_URI = "com.coresapian.mvdemixer:/oauth2redirect"
