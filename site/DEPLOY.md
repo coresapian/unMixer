@@ -1,4 +1,4 @@
-# MVDemixer site — deploy notes
+# unMixer site — deploy notes
 
 Static site, no build step. Files: `index.html`, `privacy.html`, `terms.html`,
 `support.html`, `404.html`, `style.css`. All links are relative; the whole
@@ -24,7 +24,7 @@ Put the Cloudflare tunnel route in front of it like the other sites, then it's
 `https://unmixer.coresapian.com/...`. Any static host works too — the only
 requirement is that `/404.html` serves on 404s.
 
-## App Store Connect fields (when submitting MVDemixer)
+## App Store Connect fields (when submitting unMixer)
 
 | Field              | Value                                            |
 |--------------------|--------------------------------------------------|

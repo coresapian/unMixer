@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# testflight-mac.sh — archive, export, and upload unMixer (MVDemixer) to TestFlight.
+# testflight-mac.sh — archive, export, and upload unMixer (unMixer) to TestFlight.
 #
 # Run this in a LOCAL Terminal on the Mac (NOT over SSH): code signing and
 # the App Store Connect upload need the login keychain, which remote
@@ -21,8 +21,8 @@
 #      then re-run with --no-bump.
 #   2. A Mac App Store distribution provisioning profile for that bundle
 #      ID. No such profile was installed as of 2026-10-25 (the 9 installed
-#      profiles cover the other *.mac apps, not mvdemixer). With automatic
-#      signing enabled in Xcode for the MVDemixer target (team F567VF9J9R),
+#      profiles cover the other *.mac apps, not unMixer). With automatic
+#      signing enabled in Xcode for the unMixer target (team F567VF9J9R),
 #      -allowProvisioningUpdates below can create it once the app record exists.
 #   3. An app-specific-password keychain item for the upload
 #      (default name below). Override with ASC_KEYCHAIN_ITEM.
@@ -38,8 +38,8 @@ CHECK_ONLY=0
 if [[ "${1:-}" == "--no-bump" ]]; then BUMP=0; fi
 if [[ "${1:-}" == "--check-only" ]]; then CHECK_ONLY=1; BUMP=0; fi
 
-SCHEME="MVDemixer"
-PROJECT="macos/MVDemixer/MVDemixer.xcodeproj"
+SCHEME="unMixer"
+PROJECT="macos/unMixer/unMixer.xcodeproj"
 BUNDLE_ID="com.coresapian.unMixer"
 ASC_USERNAME="${ASC_USERNAME:}"
 KEYCHAIN_ITEM="${ASC_KEYCHAIN_ITEM:-visionvend-asc-appspecific}"
@@ -88,9 +88,9 @@ if [[ "$BUMP" == 1 ]]; then
 fi
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
-ARCHIVE="/tmp/MVDemixer-build${BUILD_NUM}-${STAMP}.xcarchive"
-EXPORT_DIR="/tmp/MVDemixer-build${BUILD_NUM}-${STAMP}-export"
-EXPORT_PLIST="$(mktemp "/tmp/ExportOptions-MVDemixer.plist.XXXXXX")"
+ARCHIVE="/tmp/unMixer-build${BUILD_NUM}-${STAMP}.xcarchive"
+EXPORT_DIR="/tmp/unMixer-build${BUILD_NUM}-${STAMP}-export"
+EXPORT_PLIST="$(mktemp "/tmp/ExportOptions-unMixer.plist.XXXXXX")"
 
 cat > "$EXPORT_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -107,7 +107,7 @@ cat > "$EXPORT_PLIST" <<EOF
 </plist>
 EOF
 
-echo "==> archiving MVDemixer ${VERSION} (build ${BUILD_NUM})..."
+echo "==> archiving unMixer ${VERSION} (build ${BUILD_NUM})..."
 xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
   -destination 'generic/platform=macOS' \
   -allowProvisioningUpdates -archivePath "$ARCHIVE" archive
@@ -124,7 +124,7 @@ echo "==> uploading ${PKG} to TestFlight..."
 xcrun altool --upload-app --type osx -f "$PKG" \
   -u "$ASC_USERNAME" -p "@keychain:${KEYCHAIN_ITEM}"
 
-echo "done: MVDemixer ${VERSION} build ${BUILD_NUM} uploaded."
+echo "done: unMixer ${VERSION} build ${BUILD_NUM} uploaded."
 echo "archive: ${ARCHIVE}"
 echo "export:  ${EXPORT_DIR}"
 echo "next: App Store Connect > TestFlight — wait for Apple processing, then"

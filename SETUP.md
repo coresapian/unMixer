@@ -68,8 +68,8 @@ Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/
 
 ## Native macOS app (2026-10-17)
 
-`macos/MVDemixer/` — hand-written Xcode project (macOS 14+, SwiftUI,
-`com.coresapian.mvdemixer`, no third-party deps). The app spawns `./start-api.sh`s
+`macos/unMixer/` — hand-written Xcode project (macOS 14+, SwiftUI,
+`com.coresapian.unMixer`, no third-party deps). The app spawns `./start-api.sh`s
 ## REST API backend (2026-10-17)
 
 api.py serves the same pipeline over HTTP (localhost only) for the native app.
@@ -84,16 +84,16 @@ api.py serves the same pipeline over HTTP (localhost only) for the native app.
 
 ## Native macOS app (2026-10-17, uncommitted)
 
-macos/MVDemixer/ — hand-written Xcode project (macOS 14+, SwiftUI,
-com.coresapian.mvdemixer, no third-party deps). The app spawns the api.py
+macos/unMixer/ — hand-written Xcode project (macOS 14+, SwiftUI,
+com.coresapian.unMixer, no third-party deps). The app spawns the api.py
 backend as a child process on launch, polls /api/health until ready, and kills
 the child on quit. UI: drag-and-drop or Choose File, per-job progress, per-stem
 Save dialog + Reveal in Finder.
 
-Built app (unsigned Debug): macos/build/MVDemixer.app — double-click to run.
-Installed copy: /Applications/MVDemixer.app.
-Rebuild: open macos/MVDemixer/MVDemixer.xcodeproj in Xcode, or run:
-xcodebuild -project MVDemixer.xcodeproj -scheme MVDemixer CODE_SIGNING_ALLOWED=NO
+Built app (unsigned Debug): macos/build/unMixer.app — double-click to run.
+Installed copy: /Applications/unMixer.app.
+Rebuild: open macos/unMixer/unMixer.xcodeproj in Xcode, or run:
+xcodebuild -project unMixer.xcodeproj -scheme unMixer CODE_SIGNING_ALLOWED=NO
 
 The default video /Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4
 is preloaded: it auto-demixes on launch when the file exists.
@@ -119,27 +119,27 @@ and **Export…** which bakes the chosen levels into a new video with ffmpeg
 The app is structured for the Mac App Store: Core Data + CloudKit persistence
 (DemixRecord library, audio stays local), client-side Sign in with Apple /
 Google (PKCE, no server), first-launch sign-in gate with skip, sandbox +
-iCloud + Apple-sign-in entitlements (`macos/MVDemixer/MVDemixer/MVDemixer.entitlements`,
+iCloud + Apple-sign-in entitlements (`macos/unMixer/unMixer/unMixer.entitlements`,
 wired into Debug AND Release), Google OAuth callback scheme
-(`com.coresapian.mvdemixer`, via INFOPLIST_KEY_CFBundleURLTypes).
+(`com.coresapian.unMixer`, via INFOPLIST_KEY_CFBundleURLTypes).
 
 ### 's manual steps (can't be done over SSH)
 
 1. **CloudKit container**: developer portal → Certificates, Identifiers &
    Profiles → Identifiers → iCloud Containers → create
    `iCloud.com.coresapian.mvdemixer`; on the App ID
-   (`com.coresapian.mvdemixer`) enable the iCloud capability with CloudKit
+   (`com.coresapian.unMixer`) enable the iCloud capability with CloudKit
    checked. (The container id lives in ONE constant,
    `kCloudKitContainerID` in Persistence.swift.)
 2. **Google OAuth client**: Google Cloud Console → APIs & Services →
    Credentials → Create Credentials → OAuth client ID → application type
    "iOS" (Google's type for Apple platforms). Add
-   `com.coresapian.mvdemixer:/oauth2redirect` as an authorized redirect URI,
+   `com.coresapian.unMixer:/oauth2redirect` as an authorized redirect URI,
    then paste the client ID into `GOOGLE_CLIENT_ID` in AuthManager.swift.
    (Until then, Google sign-in shows a "not configured" message; Apple
    sign-in works as soon as the app is signed with the capability.)
-3. **Archive + submit**: open `macos/MVDemixer/MVDemixer.xcodeproj` in Xcode
-   on the Mac, pick the MVDemixer scheme → Product → Archive → Distribute
+3. **Archive + submit**: open `macos/unMixer/unMixer.xcodeproj` in Xcode
+   on the Mac, pick the unMixer scheme → Product → Archive → Distribute
    App → Mac App Store. Must run in his local Terminal/Xcode — SSH can't
    reach the login keychain.
 

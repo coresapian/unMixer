@@ -30,6 +30,9 @@ def _default_models_root():
                      "Development", "unmixer-models"),
         # Bundled app layout: backend lives inside the .app, so the repo
         # relative path is meaningless; fall back to 's Codebases home.
+        # SSD is canonical (2026-10-25): /Volumes/Work-Code/... first, the
+        # old internal ~/coresapian_inc path second (it no longer exists).
+        "/Volumes/Work-Code/coresapian_inc/Codebases/Development/unmixer-models",
         os.path.join(os.path.expanduser("~"), "coresapian_inc", "Codebases",
                      "Development", "unmixer-models"),
     ]
@@ -90,6 +93,22 @@ MODELS = [
         "Cinematic dialog/music/effect, 1.0M params. Best verified DnR v2 average (10.13 dB). "
         "Warning: CPU-only on the Mac, measured 276s for a 10s clip — do not use on long films here.",
         ["dialog", "music", "effect"], "dbs-tiger"),
+    _subprocess_model(
+        "dbs-bsrnn", "DBS-BSRNN (DnR)",
+        "Cinematic dialog/music/effect, 4.7M params. DnR v2 average 9.07 dB (music 6.48 / speech 15.01 / sfx 5.73). "
+        "CPU-only on the Mac, measured 27.6s for a 10s clip — much faster than DBS-TIGER, still slow on long films.",
+        ["dialog", "music", "effect"], "dbs-bsrnn"),
+    _subprocess_model(
+        "htdemucs-ft", "HTDemucs FT (vocals proxy)",
+        "Music model (Demucs fine-tuned bag of 4): vocals as proxy-dialog, drums+bass+other summed as music. "
+        "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix.",
+        ["dialog", "music"], "htdemucs-ft"),
+    _subprocess_model(
+        "bs-roformer-sw", "BS-RoFormer-SW 6-stem",
+        "Music model (6 stems): vocals as proxy-dialog, drums+bass+guitar+piano+other summed as music. "
+        "Effect stem is silent — it cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
+        "Weights license not verified — evaluation/local use only. MPS, measured 39.6s for a 10s clip.",
+        ["dialog", "music"], "bs-roformer-sw"),
     _subprocess_model(
         "roformer-viperx", "BS-RoFormer viperx ep_317",
         "Music model: vocals as proxy-dialog, instrumental as music+effect fused. Effect stem is silent.",
