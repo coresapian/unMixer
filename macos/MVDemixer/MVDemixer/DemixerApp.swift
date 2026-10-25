@@ -1,8 +1,12 @@
 import SwiftUI
 
-/// Shared app-level state: which source the mixer window shows.
+/// Shared app-level state: which source the embedded mixer shows, and
+/// which main-window tab is selected. Tab tags: 0 = Demix, 1 = Library,
+/// 2 = Mixer. Mix buttons set mixerSource and jump to the Mixer tab, so
+/// the mixer lives in the main window instead of a separate popup window.
 final class AppState: ObservableObject {
     @Published var mixerSource: MixSource?
+    @Published var selectedTab = 0
 }
 
 @main
@@ -29,29 +33,43 @@ struct DemixerApp: App {
                 SignInView()
                     .environmentObject(auth)
             } else {
-                TabView {
+                TabView(selection: $appState.selectedTab) {
                     ContentView()
                         .environmentObject(backend)
                         .environmentObject(appState)
                         .environmentObject(auth)
                         .environmentObject(persistence)
                         .tabItem { Label("Demix", systemImage: "film") }
+                        .tag(0)
                     LibraryView()
                         .environmentObject(appState)
                         .environmentObject(auth)
                         .environmentObject(persistence)
                         .tabItem { Label("Library", systemImage: "square.stack") }
+                        .tag(1)
+                    Group {
+                        if let source = appState.mixerSource {
+                            MixerView(source: source)
+                                .id(source.id)
+                        } else {
+                            VStack(spacing: 12) {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: 48))
+                                    .foregroundStyle(.secondary)
+                                Text("No mix selected").font(.title2)
+                                Text("Demix a video, then tap Mix on a finished job, or open one from the Library.")
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding()
+                        }
+                    }
+                    .tabItem { Label("Mixer", systemImage: "slider.horizontal.3") }
+                    .tag(2)
                 }
+                .frame(minWidth: 900, minHeight: 620)
             }
         }
-        WindowGroup("Mixer", id: "mixer") {
-            if let source = appState.mixerSource {
-                MixerView(source: source)
-                    .id(source.id)
-            } else {
-                Text("No job selected").padding()
-            }
-        }
-        .defaultSize(width: 620, height: 720)
     }
 }

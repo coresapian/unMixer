@@ -6,9 +6,23 @@ struct StemInfo: Decodable, Identifiable {
     var id: String { name }
 }
 
+struct ModelInfo: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let stems: [String]
+    let available: Bool
+}
+
+struct ModelsResponse: Decodable {
+    let models: [ModelInfo]
+}
+
 struct JobStatus: Decodable {
     let jobId: String
     let filename: String
+    let modelId: String?
+    let modelName: String?
     let jobDir: String
     let status: String
     let progress: Double
@@ -48,14 +62,32 @@ final class DemixerClient {
 
     private init() {}
 
-    /// Uploads a video/audio file; returns the job id.
+    /// Lists the models the backend can run, with availability.
+    /// Returns nil on any failure so the UI can fall back to the CDX23 list.
+    func models() async -> [ModelInfo]? {
+        let url = base.appendingPathComponent("api/models")
+        guard let (data, response) = try? await URLSession.shared.data(from: url),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let decoded = try? decoder.decode(ModelsResponse.self, from: data) else {
+            return nil
+        }
+        return decoded.models
+    }
+
+    /// Uploads a video/audio file with the chosen model; returns the job id.
     ///
     /// The file is streamed through a temp multipart body so even a multi-GB
     /// video never sits fully in memory (the old version built the whole
     /// ~2x-file-size body as one Data, partly on the main thread).
-    func upload(fileURL: URL) async throws -> String {
+    func upload(fileURL: URL, modelId: String? = nil) async throws -> String {
         let boundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: base.appendingPathComponent("api/jobs"))
+        var url = base.appendingPathComponent("api/jobs")
+        if let modelId, !modelId.isEmpty,
+           var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "model", value: modelId)]
+            url = components.url ?? url
+        }
+        var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)",
                          forHTTPHeaderField: "Content-Type")

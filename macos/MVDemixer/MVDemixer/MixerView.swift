@@ -90,6 +90,9 @@ final class MixerModel: ObservableObject {
     @Published var loadError: String?
     @Published var exportMessage: String?
     @Published var isExporting = false
+    /// Downsampled waveform peaks per stem (600 buckets, 0...1), filled
+    /// asynchronously after init so a long file does not block the UI.
+    @Published var waveforms: [String: [Float]] = [:]
 
     private(set) var player: AVPlayer?
 
@@ -108,6 +111,12 @@ final class MixerModel: ObservableObject {
             Channel(key: "effect", title: "Effect", level: lv.effect),
         ]
         player = AVPlayer(url: source.videoURL)
+        // Stems (AVAudioEngine) are the ONLY audio. The video file carries
+        // the original full mix, so if AVPlayer audio is left on, the
+        // original track plays at full volume underneath the stems and
+        // the Dialog/Music/Effect sliders appear to do nothing.
+        player?.volume = 0
+        player?.isMuted = true
         setupEngine()
         observeTime()
     }
@@ -166,6 +175,64 @@ final class MixerModel: ObservableObject {
         engine.stop()
     }
 
+    // MARK: - Waveforms
+
+    /// Computes waveform peaks on a background task, then publishes them.
+    /// Reads each stem in 1-second chunks and samples (not every frame),
+    /// so a 50-minute stem does not need its full waveform in memory.
+    func loadWaveforms(bucketCount: Int = 600) {
+        let urls = ["dialog": source.dialogURL,
+                    "music": source.musicURL,
+                    "effect": source.effectURL]
+        Task.detached { [weak self] in
+            var result: [String: [Float]] = [:]
+            for (key, url) in urls {
+                result[key] = Self.waveformPeaks(url: url, bucketCount: bucketCount)
+            }
+            await MainActor.run { self?.waveforms = result }
+        }
+    }
+
+    nonisolated static func waveformPeaks(url: URL, bucketCount: Int) -> [Float] {
+        guard let file = try? AVAudioFile(forReading: url),
+              file.length > 0 else { return [] }
+        guard let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: file.processingFormat.sampleRate,
+            channels: file.processingFormat.channelCount,
+            interleaved: false) else { return [] }
+        var peaks = [Float](repeating: 0, count: bucketCount)
+        let total = file.length
+        let framesPerBucket = Double(total) / Double(bucketCount)
+        // Sample roughly 256 points per bucket: plenty for a display
+        // waveform, and ~100x cheaper than scanning every frame.
+        let stride = max(1, Int(framesPerBucket / 256))
+        let chunkFrames = AVAudioFrameCount(min(44100, total))
+        var offset: AVAudioFramePosition = 0
+        while offset < total {
+            let toRead = AVAudioFrameCount(min(Int64(chunkFrames), total - offset))
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: toRead) else { break }
+            file.framePosition = offset
+            do { try file.read(into: buffer, frameCount: toRead) } catch { break }
+            guard buffer.frameLength > 0,
+                  let data = buffer.floatChannelData else { break }
+            let channelCount = Int(buffer.format.channelCount)
+            var frame = 0
+            while frame < Int(buffer.frameLength) {
+                var peak: Float = 0
+                for ch in 0..<channelCount {
+                    peak = max(peak, abs(data[ch][frame]))
+                }
+                let bucket = min(bucketCount - 1,
+                                 Int((Double(offset) + Double(frame)) / framesPerBucket))
+                if peak > peaks[bucket] { peaks[bucket] = peak }
+                frame += stride
+            }
+            offset += AVAudioFramePosition(toRead)
+        }
+        return peaks.map { min(1, $0) }
+    }
+
     // MARK: - Channels
 
     func setLevel(_ key: String, _ value: Double) {
@@ -197,6 +264,7 @@ final class MixerModel: ObservableObject {
             return
         }
         nodes.values.forEach { if !$0.isPlaying { $0.play() } }
+        player?.isMuted = true
         player?.play()
         isPlaying = true
     }
@@ -345,8 +413,6 @@ private struct PlayerView: NSViewRepresentable {
 
 struct MixerView: View {
     @StateObject private var model: MixerModel
-    @State private var scrub: Double = 0
-    @State private var scrubbing = false
 
     private let source: MixSource
 
@@ -356,7 +422,7 @@ struct MixerView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             if let err = model.loadError {
                 Spacer()
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -364,16 +430,25 @@ struct MixerView: View {
                 Text(err).multilineTextAlignment(.center)
                 Spacer()
             } else {
-                videoSection
-                transportSection
+                // Preview on top, timeline below — Resolve / Final Cut layout.
+                if let player = model.player {
+                    PlayerView(player: player)
+                        .frame(height: 260)
+                        .cornerRadius(8)
+                        .padding()
+                }
+                transportBar
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
                 Divider()
-                channelStrips
+                TimelineView(model: model)
                 Divider()
                 exportSection
+                    .padding()
             }
         }
-        .padding()
-        .frame(minWidth: 600, minHeight: 680)
+        .frame(minWidth: 860, minHeight: 620)
+        .onAppear { model.loadWaveforms() }
         .onDisappear {
             model.teardown()
             // Remember the channel levels on the Library record.
@@ -385,63 +460,23 @@ struct MixerView: View {
         }
     }
 
-    private var videoSection: some View {
-        Group {
-            if let player = model.player {
-                PlayerView(player: player)
-                    .frame(minHeight: 280)
-                    .cornerRadius(8)
-            }
-        }
-    }
-
-    private var transportSection: some View {
+    private var transportBar: some View {
         HStack(spacing: 10) {
             Button(action: { model.togglePlay() }) {
                 Image(systemName: model.isPlaying
                     ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 32))
+                    .font(.system(size: 28))
             }
             .buttonStyle(.plain)
             Text(timeString(model.currentTime))
                 .font(.caption).monospacedDigit()
-            Slider(value: $scrub,
-                   in: 0...(model.duration > 0 ? model.duration : 1),
-                   onEditingChanged: { editing in
-                       scrubbing = editing
-                       if !editing { model.seek(to: scrub) }
-                   })
-            Text(timeString(model.duration))
+            Text("/ \(timeString(model.duration))")
                 .font(.caption).monospacedDigit()
-        }
-        .onChange(of: model.currentTime) { _, t in
-            if !scrubbing { scrub = t }
-        }
-    }
-
-    private var channelStrips: some View {
-        VStack(spacing: 8) {
-            ForEach($model.channels) { $ch in
-                HStack(spacing: 8) {
-                    Button(action: { model.toggleMute(ch.key) }) {
-                        Image(systemName: ch.muted
-                            ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .foregroundStyle(ch.muted ? .red : .primary)
-                    }
-                    .buttonStyle(.plain)
-                    .frame(width: 28)
-                    .help(ch.muted ? "Unmute" : "Mute")
-                    Text(ch.title)
-                        .frame(width: 60, alignment: .leading)
-                    Slider(value: $ch.level, in: 0...1) { Text(ch.title) }
-                        .onChange(of: ch.level) { _, v in
-                            model.setLevel(ch.key, v)
-                        }
-                    Text("\(Int(ch.level * 100))%")
-                        .font(.caption).monospacedDigit()
-                        .frame(width: 42, alignment: .trailing)
-                }
-            }
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(source.baseName)
+                .font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle)
         }
     }
 
@@ -474,5 +509,157 @@ struct MixerView: View {
         guard s.isFinite else { return "0:00" }
         let total = Int(s)
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+// MARK: - Timeline (Resolve / Final Cut style)
+
+/// One shared time axis: a ruler, three waveform lanes (one per stem),
+/// and a playhead that runs across all of them. Dragging or tapping the
+/// waveform area scrubs; the stems re-sync on release, matching the old
+/// transport slider's behaviour. Track headers (left) hold mute + volume,
+/// so they never compete with the scrub gesture on the waveforms.
+private struct TimelineView: View {
+    @ObservedObject var model: MixerModel
+    @State private var scrubTime: Double?
+    private let headerWidth: CGFloat = 180
+
+    private var displayTime: Double { scrubTime ?? model.currentTime }
+
+    var body: some View {
+        GeometryReader { geo in
+            let waveWidth = max(100, geo.size.width - headerWidth)
+            let fraction = model.duration > 0
+                ? min(1, max(0, displayTime / model.duration)) : 0
+            let playheadX = headerWidth + CGFloat(fraction) * waveWidth
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: 0) {
+                    rulerRow(waveWidth: waveWidth)
+                    ForEach(model.channels) { ch in
+                        TrackRow(
+                            channel: ch,
+                            peaks: model.waveforms[ch.key] ?? [],
+                            color: color(for: ch.key),
+                            waveWidth: waveWidth,
+                            onMute: { model.toggleMute(ch.key) },
+                            onLevel: { model.setLevel(ch.key, $0) })
+                        Divider()
+                    }
+                }
+                // Playhead across the whole timeline.
+                Rectangle()
+                    .fill(Color.red)
+                    .frame(width: 2, height: geo.size.height)
+                    .offset(x: playheadX)
+                    .allowsHitTesting(false)
+                // Scrub surface: waveform area only, so volume sliders
+                // in the headers keep their own drags.
+                Color.clear
+                    .frame(width: waveWidth, height: geo.size.height)
+                    .offset(x: headerWidth)
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard model.duration > 0 else { return }
+                                let f = min(1, max(0, value.location.x / waveWidth))
+                                scrubTime = f * model.duration
+                            }
+                            .onEnded { _ in
+                                if let t = scrubTime { model.seek(to: t) }
+                                scrubTime = nil
+                            }
+                    )
+            }
+        }
+        .frame(height: 216)
+    }
+
+    private func rulerRow(waveWidth: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { f in
+                Text(timeString(f * model.duration))
+                    .font(.caption).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .offset(x: headerWidth + CGFloat(f) * waveWidth)
+            }
+        }
+        .frame(height: 20)
+    }
+
+    private func color(for key: String) -> Color {
+        switch key {
+        case "dialog": return .blue
+        case "music": return .purple
+        default: return .orange
+        }
+    }
+
+    private func timeString(_ s: Double) -> String {
+        guard s.isFinite else { return "0:00" }
+        let total = Int(s)
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct TrackRow: View {
+    let channel: MixerModel.Channel
+    let peaks: [Float]
+    let color: Color
+    let waveWidth: CGFloat
+    let onMute: () -> Void
+    let onLevel: (Double) -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            // Track header: mute, name, volume.
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Button(action: onMute) {
+                        Image(systemName: channel.muted
+                            ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .foregroundStyle(channel.muted ? .red : .primary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(channel.muted ? "Unmute" : "Mute")
+                    Text(channel.title).fontWeight(.medium)
+                    Spacer()
+                    Text("\(Int(channel.level * 100))%")
+                        .font(.caption).monospacedDigit()
+                }
+                Slider(value: Binding(
+                    get: { channel.level },
+                    set: { onLevel($0) }), in: 0...1) { Text(channel.title) }
+            }
+            .frame(width: 180)
+            .padding(.horizontal, 8)
+            // Waveform lane, aligned to the shared time axis.
+            WaveformView(peaks: peaks, color: color, dimmed: channel.muted)
+                .frame(width: waveWidth, height: 64)
+                .background(Color.primary.opacity(0.04))
+        }
+        .frame(height: 64)
+    }
+}
+
+private struct WaveformView: View {
+    let peaks: [Float]
+    let color: Color
+    let dimmed: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            guard !peaks.isEmpty, size.width > 0 else { return }
+            let bucketWidth = size.width / CGFloat(peaks.count)
+            let mid = size.height / 2
+            for (i, peak) in peaks.enumerated() {
+                let h = max(1, CGFloat(peak) * size.height * 0.9)
+                let rect = CGRect(
+                    x: CGFloat(i) * bucketWidth,
+                    y: mid - h / 2,
+                    width: max(1, bucketWidth - 0.5),
+                    height: h)
+                context.fill(Path(rect), with: .color(color.opacity(dimmed ? 0.25 : 0.8)))
+            }
+        }
     }
 }

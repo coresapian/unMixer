@@ -33,6 +33,17 @@ class Demucs4_SeparationModel:
                 device = 'cpu'
         self.device = device
 
+        # A/B-configurable inference settings (defaults = old behaviour).
+        # shifts: number of random-shift passes averaged (1 = off).
+        # overlap: segment overlap for apply_model chunking.
+        self.shifts = int(options.get('shifts') or 1)
+        if self.shifts < 1:
+            raise ValueError('shifts must be >= 1')
+        self.overlap = float(options.get('overlap') if options.get('overlap') is not None else 0.8)
+        if not 0.0 <= self.overlap < 1.0:
+            raise ValueError('overlap must be in [0, 1)')
+        self.high_quality = bool(options.get('high_quality'))
+
         self.model_list = [
             '97d170e1-dbb4db15.th',
         ]
@@ -75,6 +86,8 @@ class Demucs4_SeparationModel:
             update_percent_func=None,
             current_file_number=0,
             total_files=0,
+            shifts=None,
+            overlap=None,
     ):
         """
         Implements the sound separation for a single sound file
@@ -93,9 +106,11 @@ class Demucs4_SeparationModel:
         audio = np.expand_dims(mixed_sound_array.T, axis=0)
         audio = torch.from_numpy(audio).type('torch.FloatTensor').to(self.device)
 
+        shifts = int(shifts) if shifts is not None else self.shifts
+        overlap = float(overlap) if overlap is not None else self.overlap
         all_out = []
         for model in self.models:
-            out = apply_model(model, audio, shifts=1, overlap=0.8)[0].cpu().numpy()
+            out = apply_model(model, audio, shifts=shifts, overlap=overlap)[0].cpu().numpy()
             all_out.append(out)
         dnr_demucs = np.array(all_out).mean(axis=0)
 
@@ -166,6 +181,8 @@ if __name__ == '__main__':
     m.add_argument("--output_folder", "-r", type=str, help="Output audio folder", required=True)
     m.add_argument("--cpu", action='store_true', help="Choose CPU instead of GPU for processing. Can be very slow.")
     m.add_argument("--high_quality", action='store_true', help="Use 3 checkpoints. Will be 3 times slower.")
+    m.add_argument("--shifts", type=int, default=1, help="Random-shift passes averaged by apply_model (default 1).")
+    m.add_argument("--overlap", type=float, default=0.8, help="Segment overlap for apply_model (default 0.8).")
 
     options = m.parse_args().__dict__
     print("Options: ".format(options))

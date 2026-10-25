@@ -10,6 +10,7 @@ final class DemixJob: ObservableObject, Identifiable {
     @Published var message: String = "Queued."
     @Published var stems: [StemInfo] = []
     @Published var jobDir: String = ""
+    @Published var modelName: String = ""
     @Published var isFailed = false
 
     init(id: String, filename: String) {
@@ -40,8 +41,9 @@ struct ContentView: View {
     @EnvironmentObject private var backend: BackendManager
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var persistence: PersistenceController
-    @Environment(\.openWindow) private var openWindow
     @State private var jobs: [DemixJob] = []
+    @State private var models: [ModelInfo] = []
+    @State private var selectedModelId = "cdx23-single"
     @State private var isTargeted = false
     @State private var errorText: String?
     @State private var pollTask: Task<Void, Never>?
@@ -52,6 +54,7 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             statusLight
+            modelPickerRow
             Divider()
             if jobs.isEmpty {
                 emptyState
@@ -77,6 +80,7 @@ struct ContentView: View {
         .frame(minWidth: 680, minHeight: 480)
         .onAppear {
             if case .starting = backend.state { backend.start() }
+            Task { await loadModels() }
             startPolling()
         }
         .onDisappear { pollTask?.cancel() }
@@ -162,6 +166,55 @@ struct ContentView: View {
         }
     }
 
+    /// Model picker: fetched from /api/models, falling back to the CDX23
+    /// list if the backend predates the endpoint. Unavailable models are
+    /// shown greyed out so a missing runner is visible, not a mystery error.
+    private var modelPickerRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Model:").font(.callout).foregroundStyle(.secondary)
+                Picker("", selection: $selectedModelId) {
+                    ForEach(models) { model in
+                        Text(model.available ? model.name : "\(model.name) (not connected)")
+                            .tag(model.id)
+                            .disabled(!model.available)
+                    }
+                }
+                .pickerStyle(.menu)
+                Spacer()
+            }
+            if let model = models.first(where: { $0.id == selectedModelId }) {
+                Text(model.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func loadModels() async {
+        if let fetched = await DemixerClient.shared.models(), !fetched.isEmpty {
+            models = fetched
+        } else {
+            models = [
+                ModelInfo(id: "cdx23-single", name: "CDX23 (single)",
+                          description: "One CDX23 checkpoint. Fastest.",
+                          stems: ["dialog", "music", "effect"], available: true),
+                ModelInfo(id: "cdx23-ensemble", name: "CDX23 ensemble",
+                          description: "All 3 CDX23 checkpoints averaged.",
+                          stems: ["dialog", "music", "effect"], available: true),
+                ModelInfo(id: "cdx23-ensemble-s3", name: "CDX23 ensemble, shifts 3",
+                          description: "3 checkpoints + shifts=3, overlap=0.9. Slowest.",
+                          stems: ["dialog", "music", "effect"], available: true),
+            ]
+        }
+        if models.first(where: { $0.id == selectedModelId })?.available != true {
+            selectedModelId = models.first(where: { $0.available })?.id ?? "cdx23-single"
+        }
+    }
+
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "film")
@@ -183,10 +236,14 @@ struct ContentView: View {
     // MARK: - Uploads
 
     private func enqueueUpload(_ url: URL) {
+        let modelId = selectedModelId
+        let modelName = models.first(where: { $0.id == modelId })?.name ?? ""
         Task { @MainActor in
             do {
-                let jobID = try await DemixerClient.shared.upload(fileURL: url)
-                jobs.append(DemixJob(id: jobID, filename: url.lastPathComponent))
+                let jobID = try await DemixerClient.shared.upload(fileURL: url, modelId: modelId)
+                let job = DemixJob(id: jobID, filename: url.lastPathComponent)
+                job.modelName = modelName
+                jobs.append(job)
             } catch {
                 errorText = "Upload failed: \(error.localizedDescription)"
             }
@@ -232,6 +289,7 @@ struct ContentView: View {
                 job.message = st.message
                 job.stems = st.stems
                 job.jobDir = st.jobDir
+                if let name = st.modelName, !name.isEmpty { job.modelName = name }
                 if st.status == "error" { job.isFailed = true }
                 // A finished job joins the persistent Library exactly once.
                 if st.status == "done", wasActive,
@@ -282,7 +340,7 @@ struct ContentView: View {
             switch MixSource.fromJob(job) {
             case .success(let source):
                 appState.mixerSource = source
-                openWindow(id: "mixer")
+                appState.selectedTab = 2
             case .failure(let error):
                 errorText = error.message
             }
@@ -305,6 +363,9 @@ struct JobRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
+                if !job.modelName.isEmpty {
+                    Text(job.modelName).font(.caption2).foregroundStyle(.secondary)
+                }
                 Text(job.statusText).font(.caption).foregroundStyle(.secondary)
             }
             if job.status == "queued" {
