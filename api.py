@@ -8,15 +8,53 @@ native macOS app can upload videos, poll job progress, and download stems.
 Endpoints:
   GET  /api/health
   POST /api/jobs                                  multipart upload (field "file")
-  GET  /api/jobs/{job_id}
+  GET  /api/jobs/{job_id}                         includes optional "metrics"
+                                                     (null until done) and the
+                                                     job dir holds metrics.json
+  POST /api/jobs/{job_id}/cancel                  cancel a PENDING (queued)
+                                                     job only; running jobs
+                                                     get HTTP 409, never a
+                                                     fake cancel
+  GET  /api/jobs/{job_id}/logs                    last N log lines for the job
+                                                     (default 200)
   GET  /api/jobs/{job_id}/stems/{filename}        dialog.wav | music.wav | effect.wav
+
+Batch queue (Feature 3): jobs are NOT run on per-job threads. Every
+created job is appended to a FIFO queue and a single worker thread
+runs them one at a time, start to finish (extract -> trim -> demix ->
+write). A second upload while one job runs therefore waits in the
+queue — it never fails and never demixes concurrently with the first.
+The cross-process gui.demix_lock() is still held during the demix
+itself, so the Gradio GUI cannot demix concurrently either.
+
+Honest progress (Feature 3): `progress` is stage completion ONLY —
+completed stages / planned stages for this job (extracting, trimming
+for auditions, demixing, writing). It advances only when a stage
+actually finishes and NEVER moves inside a stage whose true fraction
+is unknown (the demix itself has no progress callback in either the
+in-process CDX23 path or the subprocess runners). Clients must render
+a running job as stage name + elapsed seconds, not as a percentage
+through the demix. `progress` stays a single 0.0–1.0 number for the
+clients that already poll it, and is monotonic per job.
+
+Persistent history + health (Feature 4): jobs are written to jobs.json
+inside OUTPUTS_ROOT on creation, completion, error, and cancellation, and
+reloaded at startup (see _load_persisted_jobs for the exact reload
+semantics — interrupted jobs are NEVER resurrected as running). The
+health endpoint additionally reports per-model availability, CDX23
+checkpoint presence, disk free space, and backend uptime; every pre-4
+health field is kept, new fields are additive only.
 
 Run:  ./start-api.sh
 URL:  http://127.0.0.1:7861   (localhost only)
 """
+import collections
+import json
+import math
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -39,6 +77,18 @@ import models as model_registry
 OUTPUTS_ROOT = os.environ.get("MVDEMIXER_OUTPUTS") or gui.OUTPUT_ROOT
 os.makedirs(OUTPUTS_ROOT, exist_ok=True)
 
+# Feature 4: persistence + health bookkeeping. _START_TIME is set at
+# import (process start); HISTORY_FILE lives inside OUTPUTS_ROOT so a
+# job's persisted record and its job dir live and die together.
+_START_TIME = time.time()
+HISTORY_FILE = os.path.join(OUTPUTS_ROOT, "jobs.json")
+# CDX23 checkpoints bundled/copied next to api.py (see bundle-backend.sh).
+_EXPECTED_CHECKPOINTS = (
+    "97d170e1-dbb4db15.th",
+    "97d170e1-a778de4a.th",
+    "97d170e1-e41a5468.th",
+)
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 import uvicorn
@@ -49,25 +99,521 @@ PORT = int(os.environ.get("MVDEMIXER_PORT", "7861"))
 
 STEM_NAMES = ("dialog", "music", "effect")
 
+# Feature 1 (job metrics): models whose "music" stem is mix-minus-dialog
+# by construction, not a separately separated stem. For these, the
+# residual (mix minus sum of stems) is ~0 by construction and is NOT a
+# quality signal — the UI must label it as derived, never as a good score.
+DERIVED_RESIDUAL_MODEL_IDS = frozenset({"audiosep-speech", "deepfilternet"})
+
+# Feature 2 (time-range audition): tolerance when comparing a requested
+# range against a probed/measured source duration, to absorb container
+# rounding (e.g. a 10.0s file probing as 9.99s). A range that overshoots
+# by more than this is rejected, never silently clamped.
+_RANGE_TOLERANCE_S = 0.1
+
+
+def _parse_range_param(raw, name):
+    """Parse one optional audition query param. Empty/absent -> None.
+
+    Typed as str (not float) on purpose: FastAPI would turn a
+    non-numeric value into a 422, but the audition contract is HTTP 400
+    for every bad input, including non-numeric values.
+    """
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(
+            400, f"Invalid {name}: {raw!r} is not a number")
+    if not math.isfinite(value):
+        raise HTTPException(400, f"Invalid {name}: {raw!r} is not finite")
+    return value
+
+
+def _probe_duration_seconds(path):
+    """Source duration via ffprobe, or None when it cannot be determined.
+
+    ffprobe is looked for next to the ffmpeg app.py resolved, then on
+    PATH / the usual Homebrew locations. A None result does NOT accept
+    the job blindly: _run_job re-validates the range against the
+    extracted audio and fails the job with an explanatory message.
+    """
+    candidates = []
+    ffmpeg = getattr(gui, "FFMPEG", None)
+    if ffmpeg:
+        candidates.append(os.path.join(os.path.dirname(ffmpeg), "ffprobe"))
+    found = shutil.which("ffprobe")
+    if found:
+        candidates.append(found)
+    candidates.extend(["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"])
+    for cand in candidates:
+        if not (cand and os.path.isfile(cand) and os.access(cand, os.X_OK)):
+            continue
+        try:
+            proc = subprocess.run(
+                [cand, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", path],
+                capture_output=True, text=True, timeout=30)
+        except Exception:
+            continue
+        if proc.returncode != 0:
+            continue
+        try:
+            value = float((proc.stdout or "").strip())
+        except ValueError:
+            continue
+        if math.isfinite(value) and value > 0:
+            return value
+    return None
+
+
+def _trim_audio(source_wav, workdir, start, duration):
+    """Trim extracted audio with ffmpeg BEFORE demixing.
+
+    The trimmed segment is what gets demixed; the full mixture.wav is
+    kept on disk for inspection, but nothing downstream reads it once
+    this returns. -ss before -i gives sample-accurate seeking on WAV.
+    """
+    ffmpeg = getattr(gui, "FFMPEG", None)
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg was not found on this Mac, cannot trim "
+                           "an audition range.")
+    trimmed = os.path.join(workdir, "mixture_trimmed.wav")
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+           "-ss", str(start), "-i", source_wav,
+           "-t", str(duration), "-ac", "2", "-ar", "44100", trimmed]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0 or not os.path.isfile(trimmed):
+        lines = (proc.stderr or "").strip().splitlines()
+        detail = lines[-1] if lines else f"exit code {proc.returncode}"
+        raise RuntimeError(f"ffmpeg could not trim the audition range: {detail}")
+    return trimmed
+
+
+def _rms_and_peak(blocks):
+    """RMS / peak over streamed (frames, channels) float blocks."""
+    sum_sq = 0.0
+    count = 0
+    peak = 0.0
+    for block in blocks:
+        arr = np.asarray(block, dtype=np.float64)
+        if arr.size == 0:
+            continue
+        sum_sq += float(np.sum(arr * arr))
+        count += arr.size
+        peak = max(peak, float(np.max(np.abs(arr))) if arr.size else 0.0)
+    return (math.sqrt(sum_sq / count) if count else 0.0), peak
+
+
+def _to_channels(block, channels):
+    """Broadcast/truncate a block to `channels` columns for residual math."""
+    arr = np.asarray(block, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    if arr.shape[1] == channels:
+        return arr
+    if arr.shape[1] == 1:
+        return np.repeat(arr, channels, axis=1)
+    return arr[:, :channels]
+
+
+def compute_job_metrics(mix_path, stem_paths, model_def, device,
+                        runtime_seconds, input_duration):
+    """Per-job inspection metrics. No ground truth exists, so there is
+    deliberately NO SDR or quality score here — only levels and timing.
+
+    Residual = mix minus sum of stems, truncated to the shortest file,
+    computed in streaming blocks so a long job does not need a second
+    full copy of the audio in RAM. Returns None only when a file cannot
+    be read (caller then leaves metrics absent rather than inventing
+    numbers); a sample-rate mismatch makes the residual None, while the
+    per-stem levels (which need no alignment) are still reported.
+    """
+    try:
+        stems = {}
+        for name in STEM_NAMES:
+            if name not in stem_paths:
+                continue
+            with sf.SoundFile(stem_paths[name]) as f:
+                rms, peak = _rms_and_peak(
+                    f.blocks(blocksize=65536, dtype="float64", always_2d=False))
+                stems[name] = {"rms": rms, "peak": peak}
+        residual_rms = None
+        with sf.SoundFile(mix_path) as mix_file:
+            mix_sr, mix_ch = mix_file.samplerate, mix_file.channels
+            stem_files = {}
+            try:
+                for name, path in stem_paths.items():
+                    sf_file = sf.SoundFile(path)
+                    if sf_file.samplerate != mix_sr:
+                        residual_rms = None
+                        break
+                    stem_files[name] = sf_file
+                else:
+                    sum_sq = 0.0
+                    count = 0
+                    mix_iter = mix_file.blocks(blocksize=65536, dtype="float64",
+                                               always_2d=False)
+                    stem_iters = {n: f.blocks(blocksize=65536, dtype="float64",
+                                              always_2d=False)
+                                  for n, f in stem_files.items()}
+                    for mix_block in mix_iter:
+                        mix_arr = _to_channels(mix_block, mix_ch)
+                        summed = np.zeros_like(mix_arr)
+                        for name, it in stem_iters.items():
+                            try:
+                                stem_block = next(it)
+                            except StopIteration:
+                                stem_block = None
+                            if stem_block is None:
+                                break
+                            summed += _to_channels(stem_block, mix_ch)
+                        else:
+                            resid = mix_arr - summed
+                            sum_sq += float(np.sum(resid * resid))
+                            count += resid.size
+                            continue
+                        break
+                    residual_rms = math.sqrt(sum_sq / count) if count else None
+            finally:
+                for f in stem_files.values():
+                    f.close()
+        model_id = model_def["id"] if model_def else ""
+        return {
+            "model_id": model_id,
+            "model_name": model_def["name"] if model_def else "",
+            "device": device,
+            "runtime_seconds": float(runtime_seconds),
+            "input_duration_seconds": float(input_duration),
+            "stems": stems,
+            "residual_rms": residual_rms,
+            # True only for the derived-music models above; the UI labels
+            # this case "derived, not a quality signal".
+            "residual_derived": model_id in DERIVED_RESIDUAL_MODEL_IDS,
+        }
+    except Exception:
+        print(f"[api] metrics failed:\n{traceback.format_exc()}", flush=True)
+        return None
+
 api = FastAPI(title="MVSEP-CDX23 API")
 
 _jobs = {}
 _jobs_lock = threading.Lock()
 _MAX_JOBS = 200  # bound the in-memory registry; job dirs on disk are kept
 
+# Feature 3: the serial batch queue. _queue holds ids of jobs that are
+# still waiting (in submission order); the worker pops the head and
+# runs it to completion before taking the next. A job is removed from
+# _queue the moment the worker claims it, so a running job never
+# appears in a queue position. _log_lock is separate from _jobs_lock
+# so logging can happen from any thread without lock-ordering issues.
+_queue = []
+_worker_started = False
+_log_lock = threading.Lock()
+_LOG_RING_MAX = 500  # lines kept in memory per job; the endpoint serves
+_LOG_ENDPOINT_DEFAULT = 200  # the last N of them by default
+_ACTIVE_STAGES = ("extracting", "trimming", "demixing", "writing")
+
+
+def _log(job, line):
+    """Append one timestamped line to a job's log.
+
+    Kept in the in-memory ring (last _LOG_RING_MAX lines) AND appended
+    to job.log in the job dir, so the tail survives even if the caller
+    only reads the file. Best-effort on the file: a logging failure
+    must never fail a demix. Only logging — never changes what a job
+    computes or writes as stems.
+    """
+    entry = f"{time.strftime('%H:%M:%S')} {line}"
+    with _log_lock:
+        ring = job.get("log_lines")
+        if ring is None:
+            ring = job["log_lines"] = collections.deque(maxlen=_LOG_RING_MAX)
+        ring.append(entry)
+        job_dir = job.get("job_dir")
+        if job_dir:
+            try:
+                with open(os.path.join(job_dir, "job.log"), "a") as f:
+                    f.write(entry + "\n")
+            except Exception:
+                pass
+    print(f"[api] job log: {entry}", flush=True)
+
+
+def _set_stage(job, status, message, progress):
+    """One atomic stage transition: status + stage + progress + message,
+    plus a log line. progress here is stage completion (see module
+    docstring), never a within-stage fraction."""
+    with _jobs_lock:
+        job["status"] = status
+        job["stage"] = status
+        job["progress"] = progress
+        job["message"] = message
+    _log(job, f"[{status}] {message}")
+    # Feature 4: persist the stage transition too, so a job killed
+    # mid-demix reloads as "was demixing", not with its stale
+    # creation-time "queued" state. Stage transitions are few per job,
+    # so this write is cheap; it runs after the lock is released.
+    _persist_jobs()
+
+
+def _queue_position_locked(job_id):
+    """1-based queue position for a WAITING job, or None.
+
+    Position counts the running job as #1, so with one job running and
+    one waiting, the waiting job is "Queued #2" — its place in the
+    whole pipeline, not just among the waiting. Running/done/error/
+    cancelled jobs have no queue position (None).
+    """
+    try:
+        idx = _queue.index(job_id)
+    except ValueError:
+        return None
+    running = sum(1 for j in _jobs.values()
+                  if j.get("status") in _ACTIVE_STAGES)
+    return running + idx + 1
+
+
+def _elapsed_seconds(job):
+    """Live elapsed seconds for a running job; for a finished job the
+    Feature 1 metrics runtime is authoritative (see _job_view), so this
+    is only the running-job figure. Queued jobs (never started) are 0.
+    """
+    started = job.get("started_at")
+    if not started:
+        return 0.0
+    end = job.get("completed_at") or time.time()
+    return max(0.0, end - started)
+
+
+# ---------------------------------------------------------------------------
+# Feature 4: persistent job history (jobs.json in OUTPUTS_ROOT)
+# ---------------------------------------------------------------------------
+# The file mirrors the in-memory registry (newest jobs, bounded by
+# _MAX_JOBS): it is rewritten atomically (temp file + os.replace) on
+# creation, every stage transition, completion, error, and cancellation
+# — never only at
+# shutdown, so a crash loses at most the in-flight stage transition.
+# Reload semantics (honest, and the reason interrupted jobs are safe):
+#   * The job dir must still exist, otherwise the record is skipped
+#     silently — a persisted record must never serve stem URLs for a
+#     deleted dir. (Feature 3 deletes the dir for failed/cancelled jobs,
+#     so those records are normally skipped on reload; done jobs, whose
+#     dirs are kept, are the ones that reliably come back.)
+#   * done/error/cancelled records come back as-is, with metrics, model,
+#     and audition range intact, and stems filtered to files that still
+#     exist on disk.
+#   * queued/running records (queued, extracting, trimming, demixing,
+#     writing) CANNOT be resumed mid-demix: they are restored as
+#     CANCELLED with an explicit "backend restarted" message. They are
+#     never resurrected as running (no worker runs them) and never
+#     silently re-queued for a second demix — the user must resubmit.
+#   * Nothing is re-queued on reload: _queue starts empty.
+# A corrupt or missing jobs.json starts with an empty registry and a
+# stdout warning; it never prevents the backend from starting.
+
+
+def _snapshot_locked(job_id, job):
+    """JSON-safe copy of one job. log_lines (a deque) and the _claimed
+    flag are runtime-only and deliberately excluded."""
+    return {
+        "job_id": job_id,
+        "filename": job.get("filename", ""),
+        "model_id": job.get("model_id", model_registry.DEFAULT_MODEL_ID),
+        "base": job.get("base", "upload"),
+        "job_dir": job.get("job_dir", ""),
+        "upload_path": job.get("upload_path", ""),
+        "status": job.get("status", "queued"),
+        "stage": job.get("stage", job.get("status", "queued")),
+        "progress": job.get("progress", 0.0),
+        "message": job.get("message", ""),
+        "stems": dict(job.get("stems") or {}),
+        "started_at": job.get("started_at"),
+        "completed_at": job.get("completed_at"),
+        "created_at": job.get("created_at"),
+        "duration": job.get("duration", 0.0),
+        "start_seconds": job.get("start_seconds", 0.0),
+        "duration_seconds": job.get("duration_seconds"),
+        "source_duration_seconds": job.get("source_duration_seconds"),
+        "is_audition": job.get("is_audition", False),
+        "metrics": job.get("metrics"),
+    }
+
+
+def _write_history_file_locked():
+    """Rewrite jobs.json from _jobs. Caller must hold _jobs_lock."""
+    try:
+        records = [_snapshot_locked(jid, j) for jid, j in _jobs.items()]
+        tmp = HISTORY_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"jobs": records}, f, indent=2)
+        os.replace(tmp, HISTORY_FILE)
+    except Exception:
+        print(f"[api] could not persist jobs.json:\n{traceback.format_exc()}",
+              flush=True)
+
+
+def _persist_jobs():
+    """Persist from outside _jobs_lock (acquires it)."""
+    with _jobs_lock:
+        _write_history_file_locked()
+
+
+def _load_persisted_jobs():
+    """Reload jobs.json into _jobs at startup. See the header comment
+    above for the exact semantics; returns (restored, skipped, cancelled)."""
+    if not os.path.isfile(HISTORY_FILE):
+        return (0, 0, 0)
+    try:
+        with open(HISTORY_FILE) as f:
+            data = json.load(f)
+        records = data.get("jobs", []) if isinstance(data, dict) else []
+    except Exception:
+        print(f"[api] WARNING: jobs.json unreadable, starting with empty "
+              f"history:\n{traceback.format_exc()}", flush=True)
+        return (0, 0, 0)
+    restored = skipped = interrupted = 0
+    with _jobs_lock:
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            job_id = rec.get("job_id")
+            job_dir = rec.get("job_dir") or ""
+            if not job_id or not job_dir or not os.path.isdir(job_dir):
+                skipped += 1
+                continue
+            status = rec.get("status", "queued")
+            stems = {}
+            if status == "done":
+                for name, path in (rec.get("stems") or {}).items():
+                    if path and os.path.isfile(path):
+                        stems[name] = path
+            metrics = rec.get("metrics")
+            if status == "done" and metrics is None:
+                # Pre-persist metrics fallback: a done job dir still
+                # carries metrics.json from Feature 1.
+                try:
+                    with open(os.path.join(job_dir, "metrics.json")) as f:
+                        mj = json.load(f)
+                    metrics = {k: v for k, v in mj.items()
+                               if k not in ("job_id", "filename",
+                                            "start_seconds",
+                                            "duration_seconds",
+                                            "source_duration_seconds",
+                                            "is_audition")}
+                except Exception:
+                    metrics = None
+            was_interrupted = False
+            if status in ("queued",) + _ACTIVE_STAGES:
+                # Interrupted by a restart: cancelled, never resumed.
+                old = status
+                was_interrupted = True
+                status = "cancelled"
+                message = (f"Cancelled: the backend restarted while this job "
+                           f"was {old}. It was not resumed and was not "
+                           f"re-queued — resubmit to run it again.")
+                interrupted += 1
+                completed_at = time.time()
+                progress = 0.0
+            else:
+                message = rec.get("message", "")
+                completed_at = rec.get("completed_at")
+                progress = rec.get("progress", 0.0)
+            created_at = rec.get("created_at")
+            if created_at is None:
+                try:
+                    created_at = os.path.getmtime(job_dir)
+                except Exception:
+                    created_at = time.time()
+            upload_path = rec.get("upload_path") or ""
+            if not upload_path or not os.path.isfile(upload_path):
+                found = [os.path.join(job_dir, n)
+                         for n in os.listdir(job_dir)
+                         if n.startswith("upload.")]
+                upload_path = found[0] if found else upload_path
+            job = {
+                "filename": rec.get("filename", ""),
+                "model_id": rec.get("model_id",
+                                   model_registry.DEFAULT_MODEL_ID),
+                "base": rec.get("base", "upload"),
+                "job_dir": job_dir,
+                "upload_path": upload_path,
+                "status": status,
+                "stage": status,
+                "progress": progress,
+                "message": message,
+                "stems": stems,
+                "started_at": rec.get("started_at"),
+                "completed_at": completed_at,
+                "created_at": created_at,
+                "duration": rec.get("duration", 0.0),
+                "start_seconds": rec.get("start_seconds", 0.0),
+                "duration_seconds": rec.get("duration_seconds"),
+                "source_duration_seconds": rec.get(
+                    "source_duration_seconds"),
+                "is_audition": rec.get("is_audition", False),
+                "metrics": metrics,
+                "log_lines": collections.deque(maxlen=_LOG_RING_MAX),
+            }
+            if was_interrupted:
+                job["log_lines"].append(
+                    f"{time.strftime('%H:%M:%S')} {message}")
+            _jobs[job_id] = job
+            restored += 1
+    if restored or skipped or interrupted:
+        print(f"[api] restored {restored} persisted job(s) "
+              f"({interrupted} interrupted -> cancelled, "
+              f"{skipped} skipped: job dir gone)", flush=True)
+    return (restored, skipped, interrupted)
+
 
 def _job_view(job_id, job):
     model = model_registry.get_model_def(job.get("model_id", model_registry.DEFAULT_MODEL_ID))
+    # Feature 3: elapsed. A completed job reports the Feature 1 metrics
+    # runtime (measured inside _run_job) rather than a second, slightly
+    # different clock figure — one runtime number, not two. A running
+    # job reports live elapsed from its start; a queued job reports 0.
+    if job["status"] == "done" and job.get("metrics") \
+            and job["metrics"].get("runtime_seconds") is not None:
+        elapsed = float(job["metrics"]["runtime_seconds"])
+    else:
+        elapsed = _elapsed_seconds(job)
     return {
         "job_id": job_id,
+        "created_at": job.get("created_at"),
         "filename": job["filename"],
         "model_id": job.get("model_id", model_registry.DEFAULT_MODEL_ID),
         "model_name": model["name"] if model else job.get("model_id", ""),
         "job_dir": job["job_dir"],
-        "status": job["status"],          # queued|extracting|demixing|done|error
-        "progress": job["progress"],      # 0.0 - 1.0
+        "status": job["status"],          # queued|extracting|trimming|demixing|writing|done|error|cancelled
+        "stage": job.get("stage", job["status"]),
+        "progress": job["progress"],      # stage completion only (see module docstring), 0.0 - 1.0
         "message": job["message"],
         "duration": job.get("duration", 0.0),
+        # Feature 3: queue position (int, waiting jobs only) and live
+        # elapsed seconds (running jobs; done jobs reuse metrics
+        # runtime above). Both are optional additions — old clients
+        # that ignore unknown fields see exactly the old view.
+        "queue_position": _queue_position_locked(job_id)
+        if job["status"] == "queued" else None,
+        "elapsed_seconds": elapsed,
+        # Feature 2: the requested/demixed range. start_seconds is 0.0
+        # and duration_seconds is the full length for a full-length job;
+        # is_audition is true only when the range is narrower than the
+        # full source (finalised in _run_job once the source duration
+        # is known; before extraction it is a provisional "a range was
+        # requested" flag). source_duration_seconds is null until the
+        # audio has been extracted.
+        "start_seconds": job.get("start_seconds", 0.0),
+        "duration_seconds": job.get("duration_seconds")
+        if job.get("duration_seconds") is not None
+        else job.get("duration", 0.0),
+        "source_duration_seconds": job.get("source_duration_seconds"),
+        "is_audition": job.get("is_audition", False),
+        # Feature 1: None until the job completes (older/in-flight jobs);
+        # new clients treat a missing/null metrics field as "not measured".
+        "metrics": job.get("metrics"),
         "stems": [
             {"name": name, "url": f"/api/jobs/{job_id}/stems/{name}.wav"}
             for name in STEM_NAMES
@@ -77,12 +623,57 @@ def _job_view(job_id, job):
 
 
 def _fail(job_id, job, message):
+    # A cancelled job is terminal too: a failure arriving after a
+    # cancel must not resurrect it as "error".
     with _jobs_lock:
+        if job.get("status") == "cancelled":
+            return
         job["status"] = "error"
+        job["stage"] = "error"
         job["progress"] = 0.0
         job["message"] = message
+        job["completed_at"] = time.time()
+    _log(job, f"[error] {message}")
     print(f"[api] job {job_id} failed: {message}", flush=True)
     shutil.rmtree(job["job_dir"], ignore_errors=True)
+    _persist_jobs()
+
+
+def _worker_loop():
+    """The single batch worker: FIFO, one job at a time, forever.
+
+    Pops the queue head under _jobs_lock and claims it there, so the
+    cancel endpoint (which also holds _jobs_lock) can never cancel a
+    job the worker has already claimed — it gets HTTP 409 instead.
+    A claimed job whose status somehow became cancelled is skipped.
+    """
+    while True:
+        with _jobs_lock:
+            job_id = None
+            job = None
+            while _queue:
+                candidate = _queue.pop(0)
+                cand_job = _jobs.get(candidate)
+                if cand_job is None or cand_job.get("status") == "cancelled":
+                    continue
+                job_id, job = candidate, cand_job
+                job["_claimed"] = True
+                if not job.get("started_at"):
+                    job["started_at"] = time.time()
+                break
+        if job is None:
+            time.sleep(0.25)
+            continue
+        _run_job(job_id, job)
+
+
+def _ensure_worker():
+    global _worker_started
+    with _jobs_lock:
+        if _worker_started:
+            return
+        _worker_started = True
+    threading.Thread(target=_worker_loop, daemon=True).start()
 
 
 def _run_job(job_id, job):
@@ -90,32 +681,72 @@ def _run_job(job_id, job):
     job_dir = job["job_dir"]
     try:
         with _jobs_lock:
-            job["status"] = "extracting"
-            job["progress"] = 0.05
-            job["message"] = "Extracting audio track with ffmpeg..."
+            if job.get("status") == "cancelled":
+                return
+        _set_stage(job, "extracting",
+                   "Extracting audio track with ffmpeg...", 0.0)
         try:
             wav_path = gui.extract_audio(job["upload_path"], job_dir)
         except Exception as e:  # gui raises gradio gr.Error; normalize to plain text
             raise RuntimeError(str(e))
         try:
-            dur = sf.info(wav_path).duration
+            source_dur = sf.info(wav_path).duration
         except Exception:
             raise RuntimeError("Could not read the extracted audio - the upload may be corrupt.")
         with _jobs_lock:
-            job["duration"] = dur
-        if dur < 1:
+            job["source_duration_seconds"] = source_dur
+        if source_dur < 1:
             raise RuntimeError("Extracted audio is shorter than 1 second - nothing to demix.")
-        if dur > gui.MAX_DURATION_S:
+        if source_dur > gui.MAX_DURATION_S:
             raise RuntimeError(
-                f"Audio is {dur / 3600:.1f}h long; this tool caps at 3h to avoid "
+                f"Audio is {source_dur / 3600:.1f}h long; this tool caps at 3h to avoid "
                 "running out of memory. Split it first, e.g.: "
                 "ffmpeg -i input.mp4 -ss 0 -t 10800 -c copy part1.mp4"
             )
-
+        # Feature 2: resolve + re-validate the range against the real
+        # source duration (the create-time ffprobe check is a fast
+        # pre-check; this is authoritative, for uploads ffprobe could
+        # not measure). A trimmed segment shorter than 1s is fine here:
+        # the <1s floor above applies to the source, not the audition.
+        start = float(job.get("start_seconds") or 0.0)
+        requested = job.get("duration_seconds")
+        effective = float(requested) if requested is not None else source_dur - start
+        if start < 0 or effective <= 0 or start >= source_dur \
+                or start + effective > source_dur + _RANGE_TOLERANCE_S:
+            raise RuntimeError(
+                f"Audition range {start}s + {effective}s lies outside the "
+                f"source ({source_dur:.1f}s) - start must be >= 0, duration "
+                f"> 0, and the range must end at or before the source end.")
+        is_audition = start > 0.001 or effective < source_dur - 0.05
         with _jobs_lock:
-            job["status"] = "queued"
-            job["progress"] = 0.15
-            job["message"] = "Waiting for the demixer \u2014 another job is running\u2026"
+            job["start_seconds"] = start
+            job["is_audition"] = is_audition
+        # Feature 3: planned stages for the progress fraction. A full
+        # job runs extracting -> demixing -> writing (3); an audition
+        # adds trimming (4). progress advances only at these stage
+        # boundaries — it never moves inside the demix itself.
+        n_stages = 4 if is_audition else 3
+        if is_audition:
+            _set_stage(job, "trimming",
+                       f"Trimming {start:.1f}s–{start + effective:.1f}s "
+                       f"of {source_dur:.1f}s with ffmpeg, then demixing…",
+                       1 / n_stages)
+            wav_path = _trim_audio(wav_path, job_dir, start, effective)
+            try:
+                dur = sf.info(wav_path).duration
+            except Exception:
+                raise RuntimeError("Could not read the trimmed audio.")
+            # The trimmed segment — not the full file — is what gets
+            # demixed, measured, and reported from here on.
+            with _jobs_lock:
+                job["duration"] = dur
+                job["duration_seconds"] = dur
+        else:
+            dur = source_dur
+            with _jobs_lock:
+                job["duration"] = dur
+                job["duration_seconds"] = dur
+
         model_def = model_registry.get_model_def(
             job.get("model_id", model_registry.DEFAULT_MODEL_ID))
         if model_def is None:
@@ -125,16 +756,24 @@ def _run_job(job_id, job):
                 f"Model {model_def['name']} is not connected yet "
                 "(its runner is missing on this machine).")
 
+        # Feature 3: no more "waiting for the demixer" pseudo-stage.
+        # The worker IS the serialisation for API jobs; the file lock
+        # below only serialises against the separate Gradio GUI process.
+        # progress here = extraction (+trim) complete, demix not yet
+        # started — it stays at this value for the whole demix, because
+        # neither demix path reports a within-stage fraction. The live
+        # signal during the demix is the stage name + elapsed seconds.
+        _set_stage(job, "demixing",
+                   f"Demixing {dur:.1f}s of audio with {model_def['name']}...",
+                   (2 if is_audition else 1) / n_stages)
         with gui.demix_lock():
-            with _jobs_lock:
-                job["status"] = "demixing"
-                job["progress"] = 0.5
-                job["message"] = f"Demixing {dur:.1f}s of audio with {model_def['name']}..."
+            _log(job, "demix lock acquired; starting model run")
             stems = {}
             if model_def["type"] == "cdx23":
                 model = gui.get_model(
                     high_quality=model_def["high_quality"],
                     shifts=model_def["shifts"], overlap=model_def["overlap"])
+                _log(job, f"model {model_def['name']} ready on {model.device}")
                 audio, sr = librosa.load(wav_path, mono=False, sr=44100)
                 if len(audio.shape) == 1:
                     audio = np.stack([audio, audio], axis=0)
@@ -147,6 +786,10 @@ def _run_job(job_id, job):
             else:
                 # Isolated-venv runner: writes dialog/music/effect WAVs
                 # (silent where the model produces no stem) into a tmp dir.
+                # Feature 3 logging only: the runner's full stdout/stderr
+                # go to model_out/runner.log in the job dir and the last
+                # lines go to the job log. Runner args, inputs and stem
+                # outputs are unchanged.
                 import subprocess
                 run_dir = os.path.join(job_dir, "model_out")
                 os.makedirs(run_dir, exist_ok=True)
@@ -154,6 +797,20 @@ def _run_job(job_id, job):
                     [model_def["python"], model_def["runner"],
                      "--input", wav_path, "--out", run_dir],
                     capture_output=True, text=True)
+                try:
+                    with open(os.path.join(run_dir, "runner.log"), "w") as f:
+                        f.write(f"command: {model_def['python']} "
+                                f"{model_def['runner']} --input {wav_path} "
+                                f"--out {run_dir}\n"
+                                f"exit code: {proc.returncode}\n"
+                                f"--- stdout ---\n{proc.stdout or ''}"
+                                f"\n--- stderr ---\n{proc.stderr or ''}\n")
+                except Exception:
+                    pass
+                tail = ((proc.stderr or proc.stdout or "").strip()
+                        .splitlines()[-20:])
+                for line in tail:
+                    _log(job, f"[runner] {line}")
                 if proc.returncode != 0:
                     raise RuntimeError(
                         f"{model_def['name']} failed: "
@@ -167,25 +824,151 @@ def _run_job(job_id, job):
                     shutil.copyfile(src, out)
                     stems[stem] = out
                 device = "subprocess"
+            _log(job, f"demix finished; stems: {', '.join(sorted(stems))}")
+
+        _set_stage(job, "writing", "Writing stems and measuring levels...",
+                   (3 if is_audition else 2) / n_stages)
 
         elapsed = time.time() - t_start
+        # Feature 1: metrics + metrics.json, written before the job is
+        # marked done so a client polling the job view never sees done
+        # without metrics. Failures here leave metrics absent, never fake.
+        metrics = compute_job_metrics(
+            wav_path, stems, model_def, device, elapsed, dur)
+        if metrics is not None:
+            job["metrics"] = metrics
+            try:
+                with open(os.path.join(job_dir, "metrics.json"), "w") as f:
+                    # Feature 2: the range rides along in metrics.json so
+                    # the Library (which reads this file, not the live
+                    # job view) can badge audition jobs too. metrics
+                    # themselves are computed over the trimmed segment:
+                    # compute_job_metrics received the trimmed wav_path.
+                    json.dump({"job_id": job_id, "filename": job["filename"],
+                               "start_seconds": job.get("start_seconds", 0.0),
+                               "duration_seconds": job.get("duration_seconds", dur),
+                               "source_duration_seconds": job.get(
+                                   "source_duration_seconds"),
+                               "is_audition": job.get("is_audition", False),
+                               **metrics}, f, indent=2)
+            except Exception:
+                print(f"[api] could not write metrics.json:\n"
+                      f"{traceback.format_exc()}", flush=True)
         with _jobs_lock:
             job["stems"] = stems
             job["status"] = "done"
+            job["stage"] = "done"
             job["progress"] = 1.0
+            job["completed_at"] = time.time()
+            range_note = ""
+            if job.get("is_audition"):
+                range_note = (f" (audition "
+                              f"{job.get('start_seconds', 0.0):.1f}s–"
+                              f"{job.get('start_seconds', 0.0) + dur:.1f}s of "
+                              f"{job.get('source_duration_seconds', dur):.1f}s)")
             job["message"] = (
                 f"Done in {elapsed:.0f}s - demixed {dur:.1f}s of audio "
-                f"with {model_def['name']} on {device}."
+                f"with {model_def['name']} on {device}.{range_note}"
             )
+            _write_history_file_locked()
+        _log(job, f"[done] {job['message']}")
         print(f"[api] job {job_id} done in {elapsed:.1f}s", flush=True)
     except Exception as e:
         print(f"[api] job {job_id} ERROR:\n{traceback.format_exc()}", flush=True)
         _fail(job_id, job, f"Demixing failed: {e}")
 
 
+def _disk_info(path):
+    """free/total bytes for the volume holding `path`, or Nones when
+    the volume cannot be stat'ed. Measured, never invented."""
+    try:
+        usage = shutil.disk_usage(path)
+        return {"path": path, "free_bytes": usage.free,
+                "total_bytes": usage.total, "used_bytes": usage.used}
+    except Exception:
+        return {"path": path, "free_bytes": None,
+                "total_bytes": None, "used_bytes": None}
+
+
+def _model_health():
+    """Per-model availability reusing the registry in models.py (no
+    duplicated availability logic): subprocess models report whether
+    run.py and the venv python actually exist; CDX23 models report
+    checkpoint presence from the models/ dir next to api.py."""
+    ckpt_dir = os.path.join(REPO_DIR, "models")
+    present = []
+    if os.path.isdir(ckpt_dir):
+        present = sorted(n for n in os.listdir(ckpt_dir)
+                         if n.endswith(".th"))
+    out = []
+    for m in model_registry.MODELS:
+        entry = {"id": m["id"], "name": m["name"],
+                 "type": m["type"], "available": bool(m["available"])}
+        if m["type"] == "subprocess":
+            entry["runner_exists"] = os.path.isfile(m["runner"])
+            entry["venv_python_exists"] = os.path.isfile(m["python"])
+        else:
+            entry["checkpoints_present"] = present
+            entry["checkpoints_missing"] = [n for n in
+                                            _EXPECTED_CHECKPOINTS
+                                            if n not in present]
+        out.append(entry)
+    return out, ckpt_dir, present
+
+
 @api.get("/api/health")
 def health():
-    return {"ok": True}
+    """Pre-Feature-4 field `ok` is kept verbatim; everything else is
+    additive. All health figures are measured at request time: model
+    files are stat'ed, disk is queried, uptime is process age."""
+    models_health, ckpt_dir, present = _model_health()
+    outputs_disk = _disk_info(OUTPUTS_ROOT)
+    system_disk = _disk_info("/")
+    with _jobs_lock:
+        by_status = {}
+        for j in _jobs.values():
+            by_status[j.get("status", "?")] = \
+                by_status.get(j.get("status", "?"), 0) + 1
+        queue_depth = len(_queue)
+        job_count = len(_jobs)
+    return {
+        "ok": True,
+        # Feature 4, all measured at request time:
+        "uptime_seconds": time.time() - _START_TIME,
+        "outputs_root": OUTPUTS_ROOT,
+        "disk_free_bytes": outputs_disk["free_bytes"],
+        "disk_free_bytes_system": system_disk["free_bytes"],
+        "disk": {"outputs": outputs_disk, "system": system_disk},
+        "models": models_health,
+        "checkpoints": {
+            "dir": ckpt_dir,
+            "present": present,
+            "missing": [n for n in _EXPECTED_CHECKPOINTS
+                        if n not in present],
+        },
+        "jobs": {"total": job_count, "by_status": by_status},
+        "queue_depth": queue_depth,
+    }
+
+
+# Feature 4: reload persisted history before serving any request.
+# This runs at import, so a fresh process serves restored jobs from its
+# very first request; the worker thread itself only starts on the first
+# new job (see _ensure_worker), and restored jobs are never queued.
+_load_persisted_jobs()
+
+
+@api.get("/api/jobs")
+def list_jobs():
+    """All jobs in the registry, newest first. This is what the app's
+    History view reads — including jobs restored from jobs.json after
+    a backend restart. Individual polling still uses /api/jobs/{id}."""
+    with _jobs_lock:
+        items = sorted(_jobs.items(),
+                       key=lambda kv: kv[1].get("created_at") or 0,
+                       reverse=True)
+        views = [_job_view(jid, job) for jid, job in items]
+    return {"jobs": views, "count": len(views)}
 
 
 @api.get("/api/models")
@@ -194,12 +977,28 @@ def list_models():
 
 
 @api.post("/api/jobs")
-async def create_job(file: UploadFile = File(...), model: str = model_registry.DEFAULT_MODEL_ID):
+async def create_job(file: UploadFile = File(...), model: str = model_registry.DEFAULT_MODEL_ID,
+                     start_seconds: str | None = None, duration_seconds: str | None = None):
+    """Create a demix job. Audition params are optional query params,
+    matching the existing `model` convention; absent = full source.
+
+    Feature 2 validation (all HTTP 400, before any demixing starts):
+    start >= 0, duration > 0, non-numeric rejected, and — when ffprobe
+    can measure the upload — the range must lie within the source.
+    When ffprobe cannot measure it, the range is re-checked in _run_job
+    against the extracted audio and the job fails with a message.
+    """
     model_def = model_registry.get_model_def(model)
     if model_def is None:
         raise HTTPException(400, f"Unknown model: {model}")
     if not model_def["available"]:
         raise HTTPException(400, f"Model {model_def['name']} is not connected yet")
+    start = _parse_range_param(start_seconds, "start_seconds")
+    duration = _parse_range_param(duration_seconds, "duration_seconds")
+    if start is not None and start < 0:
+        raise HTTPException(400, "start_seconds must be >= 0")
+    if duration is not None and duration <= 0:
+        raise HTTPException(400, "duration_seconds must be > 0")
     original = os.path.basename(file.filename or "upload")
     raw_base = os.path.splitext(original)[0] or "upload"
     # keep the name filesystem- and header-safe (job dirs, stem files, downloads)
@@ -219,23 +1018,73 @@ async def create_job(file: UploadFile = File(...), model: str = model_registry.D
     except Exception as e:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(400, f"Could not save upload: {e}")
+    # Feature 2: synchronous range-vs-source check so a bad range is a
+    # 400 here, not a job that fails later. Only when ffprobe succeeds.
+    source_dur = _probe_duration_seconds(upload_path)
+    if source_dur is not None:
+        eff_start = start if start is not None else 0.0
+        eff_dur = duration if duration is not None else source_dur - eff_start
+        if eff_start >= source_dur or eff_start + eff_dur > source_dur + _RANGE_TOLERANCE_S:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise HTTPException(
+                400, f"Audition range {eff_start}s + {eff_dur}s lies outside "
+                f"the source ({source_dur:.1f}s)")
     job = {
+        "created_at": time.time(),
         "filename": original,
         "model_id": model,
         "base": base,
         "job_dir": job_dir,
         "upload_path": upload_path,
         "status": "queued",
+        "stage": "queued",
         "progress": 0.0,
         "message": "Queued.",
         "stems": {},
+        "started_at": None,
+        "completed_at": None,
+        # Feature 3: the "created" line is seeded here, not logged
+        # after enqueue — the worker can claim the job within ~0.25s
+        # of enqueue, and a post-enqueue log call could otherwise land
+        # AFTER the worker's first stage line (seen in testing).
+        "log_lines": collections.deque(
+            [f"{time.strftime('%H:%M:%S')} job created for {original} "
+             f"with model {model}"],
+            maxlen=_LOG_RING_MAX),
+        # Feature 2: provisional until _run_job finalises is_audition
+        # against the extracted source duration (see _job_view).
+        "start_seconds": start if start is not None else 0.0,
+        "duration_seconds": duration,
+        "source_duration_seconds": source_dur,
+        "is_audition": bool((start is not None and start > 0)
+                            or duration is not None),
     }
+    # Feature 3: the seeded "created" line must reach job.log BEFORE
+    # the job is enqueued — the worker can claim it within ~0.25s of
+    # enqueue, and any post-enqueue file write could land after the
+    # worker's first stage line in the file (seen in testing). Before
+    # enqueue no other thread holds this job, so this write cannot race.
+    try:
+        with open(os.path.join(job_dir, "job.log"), "a") as f:
+            f.write(list(job["log_lines"])[0] + "\n")
+    except Exception:
+        pass
     with _jobs_lock:
         _jobs[job_id] = job
         while len(_jobs) > _MAX_JOBS:
             _jobs.pop(next(iter(_jobs)))  # oldest first; files on disk are kept
-    threading.Thread(target=_run_job, args=(job_id, job), daemon=True).start()
-    return {"job_id": job_id}
+        # Feature 3: enqueue for the single worker instead of starting
+        # a thread per job. A single upload with an idle worker behaves
+        # exactly as before (picked up within ~0.25s); a second upload
+        # while one runs waits in this queue.
+        _queue.append(job_id)
+        position = _queue_position_locked(job_id)
+        _write_history_file_locked()
+    _ensure_worker()
+    # queue_position/status are additions; old clients that only read
+    # job_id are unaffected.
+    return {"job_id": job_id, "status": "queued",
+            "queue_position": position}
 
 
 @api.get("/api/jobs/{job_id}")
@@ -245,6 +1094,69 @@ def job_status(job_id: str):
         if job is None:
             raise HTTPException(404, "Unknown job id")
         return _job_view(job_id, job)
+
+
+@api.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    """Cancel a PENDING job only.
+
+    A queued job is removed from the queue, marked cancelled, and its
+    (never-demixed) job dir is removed — the same cleanup _fail does.
+    A running job (extracting/trimming/demixing/writing) returns HTTP
+    409: there is deliberately no fake cancel for it, and the worker
+    keeps running it untouched. Cancelling an already-cancelled job is
+    idempotent (returns its cancelled view); done/error jobs get 409.
+    """
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Unknown job id")
+        if job.get("status") == "cancelled":
+            return _job_view(job_id, job)
+        if job.get("status") != "queued" or job.get("_claimed"):
+            raise HTTPException(
+                409, f"Job is {job.get('status')} and cannot be cancelled; "
+                     "only pending (queued) jobs can be cancelled.")
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        job["progress"] = 0.0
+        job["message"] = "Cancelled while queued."
+        job["completed_at"] = time.time()
+        if job_id in _queue:
+            _queue.remove(job_id)
+        job_dir = job["job_dir"]
+    _log(job, "[cancelled] Cancelled while queued.")
+    shutil.rmtree(job_dir, ignore_errors=True)
+    _persist_jobs()
+    with _jobs_lock:
+        return _job_view(job_id, job)
+
+
+@api.get("/api/jobs/{job_id}/logs")
+def job_logs(job_id: str, limit: int = _LOG_ENDPOINT_DEFAULT):
+    """Per-job log tail: the last `limit` lines (default 200, max 1000).
+
+    Lines come from the in-memory ring; if the ring is empty (e.g. the
+    job predates this feature) the job.log file in the job dir is read
+    instead. Returns the lines in order, oldest first, plus the job's
+    current status so a client can label the tail.
+    """
+    limit = max(1, min(int(limit), 1000))
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Unknown job id")
+        status = job.get("status")
+        ring = list(job.get("log_lines") or [])
+        job_dir = job.get("job_dir")
+    if not ring and job_dir:
+        try:
+            with open(os.path.join(job_dir, "job.log")) as f:
+                ring = f.read().splitlines()
+        except Exception:
+            ring = []
+    return {"job_id": job_id, "status": status,
+            "lines": ring[-limit:], "count": len(ring)}
 
 
 @api.get("/api/jobs/{job_id}/stems/{filename}")

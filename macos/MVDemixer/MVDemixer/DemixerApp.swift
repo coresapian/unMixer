@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Shared app-level state: which source the embedded mixer shows, and
 /// which main-window tab is selected. Tab tags: 0 = Demix, 1 = Library,
-/// 2 = Mixer. Mix buttons set mixerSource and jump to the Mixer tab, so
+/// 2 = Mixer, 3 = History (Feature 4: persisted backend jobs + health). Mix buttons set mixerSource and jump to the Mixer tab, so
 /// the mixer lives in the main window instead of a separate popup window.
 final class AppState: ObservableObject {
     @Published var mixerSource: MixSource?
@@ -47,6 +47,13 @@ struct DemixerApp: App {
                         .environmentObject(persistence)
                         .tabItem { Label("Library", systemImage: "square.stack") }
                         .tag(1)
+                    // Feature 4: History reads the backend's persisted
+                    // registry (jobs.json), so it survives restarts;
+                    // its header also opens the Health panel.
+                    HistoryView()
+                        .environmentObject(appState)
+                        .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+                        .tag(3)
                     Group {
                         if let source = appState.mixerSource {
                             MixerView(source: source)
