@@ -16,9 +16,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "A1B2C3D4E5F60010"
-               BuildableName = "MVDemixer.app"
-               BlueprintName = "MVDemixer"
-               ReferencedContainer = "container:MVDemixer.xcodeproj">
+               BuildableName = "unMixer.app"
+               BlueprintName = "unMixer"
+               ReferencedContainer = "container:unMixer.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -38,9 +38,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1B2C3D4E5F60010"
-            BuildableName = "MVDemixer.app"
-            BlueprintName = "MVDemixer"
-            ReferencedContainer = "container:MVDemixer.xcodeproj">
+            BuildableName = "unMixer.app"
+            BlueprintName = "unMixer"
+            ReferencedContainer = "container:unMixer.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -55,9 +55,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "A1B2C3D4E5F60010"
-            BuildableName = "MVDemixer.app"
-            BlueprintName = "MVDemixer"
-            ReferencedContainer = "container:MVDemixer.xcodeproj">
+            BuildableName = "unMixer.app"
+            BlueprintName = "unMixer"
+            ReferencedContainer = "container:unMixer.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

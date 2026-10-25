@@ -8,13 +8,13 @@ import Security
 /// path (~/Library/Containers/…/Data/…) in an App Store sandboxed build.
 enum AppPaths {
     /// Root dir for backend job outputs (each job dir holds the upload plus
-    /// its three stems). The backend is pointed here via the MVDEMIXER_OUTPUTS
+    /// its three stems). The backend is pointed here via the UNMIXER_OUTPUTS
     /// env var (see BackendManager); api.py falls back to repo-local outputs/
     /// when the var is unset (Gradio GUI).
     static var outputsRoot: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask).first!
-        let dir = base.appendingPathComponent("MVDemixer/outputs", isDirectory: true)
+        let dir = base.appendingPathComponent("unMixer/outputs", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir,
                                                 withIntermediateDirectories: true)
         return dir
@@ -138,7 +138,7 @@ final class PersistenceController: ObservableObject {
 
     private static func makeContainer() -> NSPersistentContainer {
         if hasCloudKitEntitlement {
-            let cloud = NSPersistentCloudKitContainer(name: "MVDemixer")
+            let cloud = NSPersistentCloudKitContainer(name: "unMixer")
             cloud.persistentStoreDescriptions.forEach {
                 $0.cloudKitContainerOptions = NSPersistentCloudKitContainerOptions(
                     containerIdentifier: kCloudKitContainerID)
@@ -151,7 +151,7 @@ final class PersistenceController: ObservableObject {
         } else {
             NSLog("[persistence] No iCloud entitlement (dev build); using local store.")
         }
-        let local = NSPersistentContainer(name: "MVDemixer")
+        let local = NSPersistentContainer(name: "unMixer")
         var localError: Error?
         local.loadPersistentStores { _, error in localError = error }
         if let localError {

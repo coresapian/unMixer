@@ -34,18 +34,18 @@ struct LibraryView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "square.stack")
                         .font(.system(size: 48))
-                        .foregroundStyle(.secondary)
-                    Text("No demixes yet").font(.title2)
+                        .foregroundStyle(Color.brandMuted)
+                    BrandHeading("No demixes yet")
                     Text("Demix a video and it will be saved here automatically.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.brandMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if comparableJobs.count >= 2 {
                     HStack {
                         Text("\(persistence.records.count) demix\(persistence.records.count == 1 ? "" : "es")")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(.brand(size: 12))
+                            .foregroundStyle(Color.brandMuted)
                         Spacer()
                         Button("Compare jobs…") { showCompare = true }
                             .buttonStyle(.link)
@@ -108,7 +108,7 @@ private struct LibraryRow: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "film").foregroundStyle(.secondary)
+            Image(systemName: "film").foregroundStyle(Color.brandMuted)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(record.videoName ?? "Untitled")
@@ -125,8 +125,8 @@ private struct LibraryRow: View {
                     }
                 }
                 Text("\(dateString) · \(durationString)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.brand(size: 12))
+                    .foregroundStyle(Color.brandMuted)
                 if let metrics {
                     MetricsSummaryView(metrics: metrics)
                 }
@@ -144,13 +144,13 @@ private struct LibraryRow: View {
             } else {
                 // Record synced via CloudKit; the audio lives on another Mac.
                 Text("Files not on this Mac")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.brand(size: 12))
+                    .foregroundStyle(Color.brandMuted)
                     .help("This record synced from another Mac — its audio files stay where the demix was made.")
             }
             Button("Delete", action: onDelete)
                 .buttonStyle(.link)
-                .foregroundStyle(.red)
+                .foregroundStyle(Color.brandSignal)
         }
         .padding(.vertical, 4)
     }
@@ -170,7 +170,7 @@ private struct LibraryRow: View {
 // MARK: - Feature 4: persistent History + Health panel
 //
 // History is the backend's job registry (GET /api/jobs), which the
-// backend persists to jobs.json inside MVDEMIXER_OUTPUTS on creation,
+// backend persists to jobs.json inside UNMIXER_OUTPUTS on creation,
 // completion, error, and cancellation and reloads at startup. That is
 // why this list survives a backend restart while the Demix tab's
 // session-local job list does not. It is deliberately separate from
@@ -229,8 +229,8 @@ struct HistoryView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 320)
                 Text("\(filteredJobs.count) of \(jobs.count) jobs")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.brand(size: 12))
+                    .foregroundStyle(Color.brandMuted)
                 Spacer()
                 Button("Backend health…") { showHealth = true }
                     .buttonStyle(.link)
@@ -239,8 +239,8 @@ struct HistoryView: View {
             .padding(12)
             Divider()
             Text("History survives backend restarts: completed jobs reload from jobs.json in the outputs folder, with metrics, model, and audition range intact. A job interrupted by a restart returns as Cancelled — it is never shown as running and never re-run without you resubmitting it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.brand(size: 12))
+                .foregroundStyle(Color.brandMuted)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             Divider()
@@ -251,9 +251,9 @@ struct HistoryView: View {
             } else if loadFailed && jobs.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
-                    Text("History unavailable").font(.title2)
+                    BrandHeading("History unavailable")
                     Text("The backend did not answer the jobs list. Check that the backend is running, then Refresh.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.brandMuted)
                         .multilineTextAlignment(.center)
                     Button("Refresh") { Task { await refresh() } }
                 }
@@ -262,9 +262,9 @@ struct HistoryView: View {
             } else if filteredJobs.isEmpty {
                 Spacer()
                 VStack(spacing: 8) {
-                    Text(jobs.isEmpty ? "No jobs yet" : "No jobs match these filters").font(.title2)
+                    BrandHeading(jobs.isEmpty ? "No jobs yet" : "No jobs match these filters")
                     Text(jobs.isEmpty ? "Demix a video and it will appear here — and stay here across backend restarts." : "Clear the model or filename filter to see more jobs.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.brandMuted)
                 }
                 .padding()
                 Spacer()
@@ -324,7 +324,7 @@ private struct HistoryRow: View {
 
     var body: some View {
         HStack(alignment: .top) {
-            Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+            Image(systemName: "clock.arrow.circlepath").foregroundStyle(Color.brandMuted)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(job.filename)
@@ -339,16 +339,16 @@ private struct HistoryRow: View {
                     }
                 }
                 Text("\(job.modelName ?? job.modelId ?? "") · \(statusText)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.brand(size: 12))
+                    .foregroundStyle(Color.brandMuted)
                 if isRestartCancelled {
                     Text(job.message)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                        .font(.brand(size: 12))
+                        .foregroundStyle(Color.brandAccent)
                 } else if !job.message.isEmpty, job.status != "done" {
                     Text(job.message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.brand(size: 12))
+                        .foregroundStyle(Color.brandMuted)
                         .lineLimit(2)
                 }
                 if let metrics = job.metrics {
@@ -387,10 +387,10 @@ struct HealthView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Backend health").font(.title2)
+                BrandHeading("Backend health")
                 Spacer()
-                Button("Refresh") { Task { await refresh() } }
-                Button("Close") { dismiss() }
+                Button("Refresh") { Task { await refresh() } }.buttonStyle(.brandSecondary)
+                Button("Close") { dismiss() }.buttonStyle(.brandSecondary)
             }
             .padding(12)
             Divider()
@@ -398,10 +398,10 @@ struct HealthView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if loadFailed {
                         Text("Backend unreachable — no health data to show. The backend may not be running yet.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.brandMuted)
                     } else if let health {
                         Group {
-                            Text("Backend").font(.headline)
+                            BrandLabel("Backend")
                             if let uptime = health.uptimeSeconds {
                                 Text("Uptime: \(secondsString(uptime))")
                             } else {
@@ -417,65 +417,65 @@ struct HealthView: View {
                                 Text("Jobs in registry: \(total)" + (health.queueDepth.map { " · queued: \($0)" } ?? ""))
                             }
                         }
-                        .font(.body)
+                        .font(.brand(size: 14))
                         Group {
-                            Text("Models").font(.headline)
+                            BrandLabel("Models")
                             if let models = health.models, !models.isEmpty {
                                 ForEach(models, id: \.id) { model in
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Image(systemName: (model.available == true) ? "checkmark.circle.fill" : "xmark.circle")
-                                                .foregroundStyle((model.available == true) ? .green : .red)
+                                                .foregroundStyle((model.available == true) ? Color.brandOk : Color.brandSignal)
                                             Text(model.name).fontWeight(.medium)
                                             Text((model.available == true) ? "available" : "unavailable")
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(Color.brandMuted)
                                         }
                                         if model.type == "subprocess" {
                                             Text("run.py: \((model.runnerExists == true) ? "present" : "missing") · venv python: \((model.venvPythonExists == true) ? "present" : "missing")")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
+                                                .font(.brand(size: 12))
+                                                .foregroundStyle(Color.brandMuted)
                                         } else if model.type == "cdx23" {
                                             if let missing = model.checkpointsMissing, !missing.isEmpty {
                                                 Text("Missing checkpoints: \(missing.joined(separator: ", "))")
-                                                    .font(.caption)
-                                                    .foregroundStyle(.orange)
+                                                    .font(.brand(size: 12))
+                                                    .foregroundStyle(Color.brandAccent)
                                             } else {
                                                 Text("Checkpoints present: \((model.checkpointsPresent ?? []).count) file(s)")
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
+                                                    .font(.brand(size: 12))
+                                                    .foregroundStyle(Color.brandMuted)
                                             }
                                         }
                                     }
                                 }
                             } else {
                                 Text("Per-model availability not reported by this backend.")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.brandMuted)
                             }
                         }
                         Group {
-                            Text("CDX23 checkpoints").font(.headline)
+                            BrandLabel("CDX23 checkpoints")
                             if let ckpts = health.checkpoints {
                                 if let dir = ckpts.dir {
-                                    Text(dir).font(.caption).foregroundStyle(.secondary)
+                                    Text(dir).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
                                         .textSelection(.enabled)
                                 }
                                 if let present = ckpts.present, !present.isEmpty {
                                     ForEach(present, id: \.self) { name in
-                                        Text("✓ \(name)").font(.caption)
+                                        Text("✓ \(name)").font(.brand(size: 12))
                                     }
                                 }
                                 if let missing = ckpts.missing, !missing.isEmpty {
                                     Text("Missing: \(missing.joined(separator: ", "))")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
+                                        .font(.brand(size: 12))
+                                        .foregroundStyle(Color.brandAccent)
                                 } else {
                                     Text("All expected checkpoints present.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .font(.brand(size: 12))
+                                        .foregroundStyle(Color.brandMuted)
                                 }
                             } else {
                                 Text("Checkpoint info not reported by this backend.")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.brandMuted)
                             }
                         }
                     } else {
