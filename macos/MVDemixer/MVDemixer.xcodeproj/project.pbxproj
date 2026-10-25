@@ -220,10 +220,10 @@
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
-				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.mvdemixer</string></array></dict></array>";
+				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.mvdemixer";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.unMixer";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -241,10 +241,10 @@
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
-				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.mvdemixer</string></array></dict></array>";
+				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.mvdemixer";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.unMixer";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
