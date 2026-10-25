@@ -577,99 +577,275 @@ struct MixerView: View {
 /// waveform area scrubs; the stems re-sync on release, matching the old
 /// transport slider's behaviour. Track headers (left) hold mute + volume,
 /// so they never compete with the scrub gesture on the waveforms.
+/// Reports the scroll content's leading edge in the timeline scroll
+/// coordinate space. Its minX is the negative of the visible scroll
+/// offset, which is how the follow-playhead logic knows what part of
+/// the timeline is currently on screen.
+private struct TimelineScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 private struct TimelineView: View {
     @ObservedObject var model: MixerModel
     @State private var scrubTime: Double?
+    /// Zoom as a multiplier on the viewport width: 1 = Fit (the old
+    /// behaviour — content exactly as wide as the viewport). Content
+    /// width = viewportWidth * zoomMultiplier, so zooming never depends
+    /// on the window size and a ~50-minute film reaches 20+ px/sec
+    /// well before the 100x cap (e.g. 700px viewport * 100 = 70,000px
+    /// over 3000s = ~23 px/sec).
+    @State private var zoomMultiplier: Double = 1
+    /// Log-scale slider position (0...1) mapping to zoomMultiplier
+    /// 1...100, so the slider stays precise at the overview end and
+    /// still reaches the fine end. Always updated through setZoom.
+    @State private var sliderValue: Double = 0
+    /// Auto-follow during playback. Off = scroll freely; the playhead
+    /// is never force-scrolled while this is off.
+    @State private var follow: Bool = true
+    /// Visible scroll offset in content coordinates (0 = scrolled to
+    /// the very start), tracked via TimelineScrollOffsetKey.
+    @State private var scrollOffset: CGFloat = 0
+    /// Viewport width of the waveform area (window width minus the
+    /// pinned header column), tracked from the GeometryReader below.
+    @State private var viewportWidth: CGFloat = 680
     private let headerWidth: CGFloat = 180
 
     private var displayTime: Double { scrubTime ?? model.currentTime }
 
-    var body: some View {
-        GeometryReader { geo in
-            let waveWidth = max(100, geo.size.width - headerWidth)
-            let fraction = model.duration > 0
-                ? min(1, max(0, displayTime / model.duration)) : 0
-            let playheadX = headerWidth + CGFloat(fraction) * waveWidth
-            ZStack(alignment: .topLeading) {
-                VStack(spacing: 0) {
-                    rulerRow(waveWidth: waveWidth)
-                    ForEach(model.channels) { ch in
-                        TrackRow(
-                            channel: ch,
-                            peaks: model.waveforms[ch.key] ?? [],
-                            color: color(for: ch.key),
-                            waveWidth: waveWidth,
-                            dimmed: ch.muted || (model.channels.contains(where: { $0.solo }) && !ch.solo),
-                            onMute: { model.toggleMute(ch.key) },
-                            onSolo: { model.toggleSolo(ch.key) },
-                            onLevel: { model.setLevel(ch.key, $0) },
-                            onPan: { model.setPan(ch.key, $0) })
-                        Divider()
-                    }
-                }
-                // Playhead across the whole timeline (signal colour, not system red).
-                Rectangle()
-                    .fill(Color.brandPlayhead)
-                    .frame(width: 2, height: geo.size.height)
-                    .offset(x: playheadX)
-                    .allowsHitTesting(false)
-                // Playhead grab handle: a wide invisible strip centred
-                // on the signal line, so the playhead itself can be
-                // grabbed and dragged, not just the waveform area.
-                Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(Rectangle())
-                    .frame(width: 24, height: geo.size.height)
-                    .offset(x: playheadX - 12)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard model.duration > 0 else { return }
-                                let absoluteX = playheadX - 12 + value.location.x
-                                let f = min(1, max(0, (absoluteX - headerWidth) / waveWidth))
-                                scrubTime = f * model.duration
-                            }
-                            .onEnded { _ in
-                                if let t = scrubTime { model.seek(to: t) }
-                                scrubTime = nil
-                            }
-                    )
-                // Scrub surface: waveform area only, so volume sliders
-                // in the headers keep their own drags. Rectangle (not
-                // Color.clear) with an explicit content shape, so taps
-                // and drags reliably hit-test here.
-                Rectangle()
-                    .fill(Color.clear)
-                    .contentShape(Rectangle())
-                    .frame(width: waveWidth, height: geo.size.height)
-                    .offset(x: headerWidth)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard model.duration > 0 else { return }
-                                let f = min(1, max(0, value.location.x / waveWidth))
-                                scrubTime = f * model.duration
-                            }
-                            .onEnded { _ in
-                                if let t = scrubTime { model.seek(to: t) }
-                                scrubTime = nil
-                            }
-                    )
-            }
-        }
-        .frame(height: 312)
+    private var contentWidth: CGFloat {
+        max(viewportWidth, viewportWidth * zoomMultiplier)
     }
 
-    private func rulerRow(waveWidth: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
-            ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { f in
-                Text(timeString(f * model.duration))
-                    .font(.brand(size: 12)).monospacedDigit()
-                    .foregroundStyle(Color.brandMuted)
-                    .offset(x: headerWidth + CGFloat(f) * waveWidth)
+    private var pxPerSecond: CGFloat {
+        model.duration > 0 ? contentWidth / CGFloat(model.duration) : 0
+    }
+
+    private var playheadX: CGFloat {
+        let fraction = model.duration > 0
+            ? min(1, max(0, displayTime / model.duration)) : 0
+        return CGFloat(fraction) * contentWidth
+    }
+
+    private func setZoom(_ multiplier: Double) {
+        let clamped = min(100, max(1, multiplier))
+        zoomMultiplier = clamped
+        sliderValue = clamped <= 1 ? 0 : log(clamped) / log(100)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            zoomBar
+            GeometryReader { geo in
+                HStack(alignment: .top, spacing: 0) {
+                    // Pinned track-header column: never scrolls away.
+                    // Heights mirror the scroll content exactly (20px
+                    // ruler spacer + 96px header + Divider per track),
+                    // so headers stay aligned with their lanes.
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: 20)
+                        ForEach(model.channels) { ch in
+                            TrackHeaderView(
+                                channel: ch,
+                                onMute: { model.toggleMute(ch.key) },
+                                onSolo: { model.toggleSolo(ch.key) },
+                                onLevel: { model.setLevel(ch.key, $0) },
+                                onPan: { model.setPan(ch.key, $0) })
+                            Divider()
+                        }
+                    }
+                    .frame(width: headerWidth, height: 312, alignment: .top)
+                    // Scrollable waveform area: ruler, lanes, playhead
+                    // and scrub surface all share contentWidth, so they
+                    // stay aligned at every scroll position and zoom.
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            ZStack(alignment: .topLeading) {
+                                VStack(spacing: 0) {
+                                    rulerRow
+                                    ForEach(model.channels) { ch in
+                                        WaveformView(
+                                            peaks: model.waveforms[ch.key] ?? [],
+                                            color: color(for: ch.key),
+                                            dimmed: ch.muted || (model.channels.contains(where: { $0.solo }) && !ch.solo))
+                                            .frame(width: contentWidth, height: 64)
+                                            .background(Color.brandSurface2)
+                                        Divider()
+                                    }
+                                }
+                                // Scroll-offset reporter at the content's
+                                // leading edge (see TimelineScrollOffsetKey).
+                                GeometryReader { inner in
+                                    Color.clear.preference(
+                                        key: TimelineScrollOffsetKey.self,
+                                        value: inner.frame(in: .named("timelineScroll")).minX)
+                                }
+                                .frame(width: 0, height: 0)
+                                // Playhead across the whole timeline
+                                // (signal colour, not system red).
+                                Rectangle()
+                                    .fill(Color.brandPlayhead)
+                                    .frame(width: 2, height: 312)
+                                    .offset(x: playheadX)
+                                    .allowsHitTesting(false)
+                                // Invisible marker the follow logic
+                                // scrolls to; never intercepts touches.
+                                Rectangle()
+                                    .fill(Color.clear)
+                                    .frame(width: 1, height: 1)
+                                    .offset(x: playheadX)
+                                    .id("playheadMarker")
+                                    .allowsHitTesting(false)
+                                // Playhead grab handle: a wide invisible
+                                // strip centred on the signal line. Its
+                                // gesture coordinates are in the scroll
+                                // content's own space, so dragging works
+                                // at any scroll offset.
+                                Rectangle()
+                                    .fill(Color.clear)
+                                    .contentShape(Rectangle())
+                                    .frame(width: 24, height: 312)
+                                    .offset(x: playheadX - 12)
+                                    .highPriorityGesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onChanged { value in
+                                                guard model.duration > 0 else { return }
+                                                let absoluteX = playheadX - 12 + value.location.x
+                                                let f = min(1, max(0, absoluteX / contentWidth))
+                                                scrubTime = f * model.duration
+                                            }
+                                            .onEnded { _ in
+                                                if let t = scrubTime { model.seek(to: t) }
+                                                scrubTime = nil
+                                            }
+                                    )
+                                // Scrub surface: the whole waveform
+                                // area. highPriorityGesture so a drag
+                                // on the waveforms scrubs instead of
+                                // scrolling — scrolling is via the
+                                // scrollbar, trackpad, or mouse wheel,
+                                // exactly like a DAW timeline. Gesture
+                                // coordinates are content-local, so
+                                // scrubbing works at any scroll offset.
+                                Rectangle()
+                                    .fill(Color.clear)
+                                    .contentShape(Rectangle())
+                                    .frame(width: contentWidth, height: 312)
+                                    .highPriorityGesture(
+                                        DragGesture(minimumDistance: 0)
+                                            .onChanged { value in
+                                                guard model.duration > 0 else { return }
+                                                let f = min(1, max(0, value.location.x / contentWidth))
+                                                scrubTime = f * model.duration
+                                            }
+                                            .onEnded { _ in
+                                                if let t = scrubTime { model.seek(to: t) }
+                                                scrubTime = nil
+                                            }
+                                    )
+                            }
+                            .frame(width: contentWidth, height: 312, alignment: .topLeading)
+                        }
+                        .coordinateSpace(name: "timelineScroll")
+                        .onPreferenceChange(TimelineScrollOffsetKey.self) {
+                            scrollOffset = -$0
+                        }
+                        .onChange(of: model.currentTime) { _ in
+                            followPlayhead(proxy: proxy)
+                        }
+                        .onChange(of: follow) { _ in
+                            if follow { followPlayhead(proxy: proxy, force: true) }
+                        }
+                    }
+                }
+                .onAppear {
+                    viewportWidth = max(100, geo.size.width - headerWidth)
+                }
+                .onChange(of: geo.size.width) {
+                    viewportWidth = max(100, $0 - headerWidth)
+                }
+            }
+            .frame(height: 312)
+        }
+    }
+
+    /// Keeps the playhead visible while playing, with hysteresis: it
+    /// scrolls only when the playhead would leave the visible range
+    /// (40px margin), then centres it — never a jump on every 0.1s
+    /// tick. Never runs while paused, while scrubbing/dragging, or
+    /// while Follow is off, so it can never fight the user's drag.
+    private func followPlayhead(proxy: ScrollViewProxy, force: Bool = false) {
+        guard model.isPlaying, follow, scrubTime == nil,
+              model.duration > 0 else { return }
+        let lo = scrollOffset + 40
+        let hi = scrollOffset + viewportWidth - 40
+        if force || playheadX < lo || playheadX > hi {
+            withAnimation(.easeOut(duration: 0.25)) {
+                proxy.scrollTo("playheadMarker", anchor: .center)
             }
         }
-        .frame(height: 20)
+    }
+
+    private var zoomBar: some View {
+        HStack(spacing: 10) {
+            Text("ZOOM")
+                .font(.brand(size: 12, weight: .semibold))
+                .foregroundStyle(Color.brandAccentDeep)
+            Button("−") { setZoom(zoomMultiplier / 1.5) }
+                .buttonStyle(.brandSecondary)
+            Slider(value: $sliderValue, in: 0...1) { Text("Timeline zoom") }
+                .tint(Color.brandAccent)
+                .frame(minWidth: 120, maxWidth: 260)
+                .onChange(of: sliderValue) { value in
+                    setZoom(pow(100, value))
+                }
+            Button("+") { setZoom(zoomMultiplier * 1.5) }
+                .buttonStyle(.brandSecondary)
+            Text("\(pxPerSecond, specifier: "%.1f") px/s · \(Int(contentWidth)) px · \(Int(zoomMultiplier * 100))%")
+                .font(.brand(size: 12)).monospacedDigit()
+                .foregroundStyle(Color.brandMuted)
+            Spacer()
+            Button("FIT") { setZoom(1) }
+                .buttonStyle(.brandSecondary)
+            Button(follow ? "FOLLOW ON" : "FOLLOW OFF") { follow.toggle() }
+                .buttonStyle(.brandSecondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    /// Ruler ticks adapt to zoom: the smallest interval whose labels
+    /// stay at least 60px apart, so labels never overlap. At Fit on a
+    /// long film that means 5- or 10-minute ticks; zoomed in it drops
+    /// to 60s, 30s, then 10s.
+    private var rulerRow: some View {
+        let interval = tickInterval
+        let ticks = stride(from: 0.0, through: model.duration, by: interval)
+        return ZStack(alignment: .topLeading) {
+            ForEach(Array(ticks), id: \.self) { t in
+                let x = max(0, min(CGFloat(t) * pxPerSecond, contentWidth - 48))
+                ZStack(alignment: .topLeading) {
+                    Text(timeString(t))
+                        .font(.brand(size: 12)).monospacedDigit()
+                        .foregroundStyle(Color.brandMuted)
+                    Rectangle()
+                        .fill(Color.brandLine)
+                        .frame(width: 1, height: 5)
+                        .offset(y: 15)
+                }
+                .offset(x: x)
+            }
+        }
+        .frame(width: contentWidth, height: 20, alignment: .topLeading)
+    }
+
+    private var tickInterval: Double {
+        for interval in [10.0, 30.0, 60.0, 300.0, 600.0] {
+            if CGFloat(interval) * pxPerSecond >= 60 { return interval }
+        }
+        return 600
     }
 
     private func color(for key: String) -> Color {
@@ -687,12 +863,11 @@ private struct TimelineView: View {
     }
 }
 
-private struct TrackRow: View {
+/// Track header only (mute, solo, name, volume, pan) — the left,
+/// pinned column of the timeline. Split out of the old TrackRow so
+/// headers can stay put while the waveform lanes scroll.
+private struct TrackHeaderView: View {
     let channel: MixerModel.Channel
-    let peaks: [Float]
-    let color: Color
-    let waveWidth: CGFloat
-    let dimmed: Bool
     let onMute: () -> Void
     let onSolo: () -> Void
     let onLevel: (Double) -> Void
@@ -705,55 +880,45 @@ private struct TrackRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Track header: mute, solo, name, volume, pan — each track
-            // adjustable individually.
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Button(action: onMute) {
-                        Image(systemName: channel.muted
-                            ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .foregroundStyle(channel.muted ? Color.brandSignal : Color.brandText)
-                    }
-                    .buttonStyle(.plain)
-                    .help(channel.muted ? "Unmute" : "Mute")
-                    Button(action: onSolo) {
-                        Text("S")
-                            .font(.brand(size: 12)).fontWeight(.bold)
-                            .foregroundStyle(channel.solo ? Color.brandAccent : .secondary)
-                            .frame(width: 18, height: 18)
-                            .background(channel.solo ? Color.brandAccent.opacity(0.25) : Color.clear)
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(channel.solo ? "Unsolo" : "Solo (silence the other tracks)")
-                    Text(channel.title).font(.brand(size: 13, weight: .medium))
-                    Spacer()
-                    Text("\(Int(channel.level * 100))%")
-                        .font(.brand(size: 12)).monospacedDigit()
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button(action: onMute) {
+                    Image(systemName: channel.muted
+                        ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .foregroundStyle(channel.muted ? Color.brandSignal : Color.brandText)
                 }
-                Slider(value: Binding(
-                    get: { channel.level },
-                    set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
-                HStack(spacing: 6) {
-                    Text("Pan").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
-                    Slider(value: Binding(
-                        get: { channel.pan },
-                        set: { onPan($0) }), in: -1...1) { Text("\(channel.title) pan") }
-                    Text(panLabel)
-                        .font(.brand(size: 12)).monospacedDigit()
-                        .frame(width: 36, alignment: .trailing)
+                .buttonStyle(.plain)
+                .help(channel.muted ? "Unmute" : "Mute")
+                Button(action: onSolo) {
+                    Text("S")
+                        .font(.brand(size: 12)).fontWeight(.bold)
+                        .foregroundStyle(channel.solo ? Color.brandAccent : .secondary)
+                        .frame(width: 18, height: 18)
+                        .background(channel.solo ? Color.brandAccent.opacity(0.25) : Color.clear)
+                        .clipShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .help(channel.solo ? "Unsolo" : "Solo (silence the other tracks)")
+                Text(channel.title).font(.brand(size: 13, weight: .medium))
+                Spacer()
+                Text("\(Int(channel.level * 100))%")
+                    .font(.brand(size: 12)).monospacedDigit()
             }
-            .frame(width: 180)
-            .padding(.horizontal, 8)
-            // Waveform lane, aligned to the shared time axis. Dimmed
-            // when muted or when another track is soloed.
-            WaveformView(peaks: peaks, color: color, dimmed: dimmed)
-                .frame(width: waveWidth, height: 64)
-                .background(Color.brandSurface2)
+            Slider(value: Binding(
+                get: { channel.level },
+                set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
+            HStack(spacing: 6) {
+                Text("Pan").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Slider(value: Binding(
+                    get: { channel.pan },
+                    set: { onPan($0) }), in: -1...1) { Text("\(channel.title) pan") }
+                Text(panLabel)
+                    .font(.brand(size: 12)).monospacedDigit()
+                    .frame(width: 36, alignment: .trailing)
+            }
         }
-        .frame(height: 96)
+        .frame(width: 180, height: 96)
+        .padding(.horizontal, 8)
     }
 }
 
