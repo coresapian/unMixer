@@ -49,7 +49,7 @@ _demix_thread_lock = threading.Lock()
 def _demix_lock_path():
     # Honor the same override api.py uses, so both entry points serialize
     # against each other even when the API's outputs moved.
-    return os.path.join(os.environ.get("MVDEMIXER_OUTPUTS") or OUTPUT_ROOT,
+    return os.path.join(os.environ.get("UNMIXER_OUTPUTS") or OUTPUT_ROOT,
                         ".demix.lock")
 
 
@@ -76,15 +76,15 @@ _model_config = None
 def _resolve_model_config(high_quality, shifts, overlap):
     """Env defaults (for A/B runs) overridden by explicit args.
 
-    MVDEMIXER_HIGH_QUALITY=1, MVDEMIXER_SHIFTS, MVDEMIXER_OVERLAP.
+    UNMIXER_HIGH_QUALITY=1, UNMIXER_SHIFTS, UNMIXER_OVERLAP.
     Defaults match the old behaviour: single checkpoint, shifts=1, overlap=0.8.
     """
     if high_quality is None:
-        high_quality = os.environ.get("MVDEMIXER_HIGH_QUALITY", "") in ("1", "true", "yes")
+        high_quality = os.environ.get("UNMIXER_HIGH_QUALITY", "") in ("1", "true", "yes")
     if shifts is None:
-        shifts = int(os.environ.get("MVDEMIXER_SHIFTS", "1"))
+        shifts = int(os.environ.get("UNMIXER_SHIFTS", "1"))
     if overlap is None:
-        overlap = float(os.environ.get("MVDEMIXER_OVERLAP", "0.8"))
+        overlap = float(os.environ.get("UNMIXER_OVERLAP", "0.8"))
     return (bool(high_quality), int(shifts), float(overlap))
 
 
@@ -129,9 +129,9 @@ def _find_ffmpeg():
     """ffmpeg usually lives in /opt/homebrew/bin, which GUI-launched apps
     (Finder, .app bundles) do not have on PATH. Resolve it to an absolute
     path so the backend works no matter how it was launched."""
-    # Inside the .app bundle the Swift launcher sets MVDEMIXER_BUNDLE_BIN;
+    # Inside the .app bundle the Swift launcher sets UNMIXER_BUNDLE_BIN;
     # otherwise probe bin/ffmpeg next to this file (Resources/backend layout).
-    bundle_bin = os.environ.get("MVDEMIXER_BUNDLE_BIN")
+    bundle_bin = os.environ.get("UNMIXER_BUNDLE_BIN")
     if bundle_bin:
         cand = os.path.join(bundle_bin, "ffmpeg")
         if os.path.isfile(cand) and os.access(cand, os.X_OK):

@@ -72,9 +72,9 @@ import app as gui  # reuses extract_audio, get_model, OUTPUT_ROOT, MAX_DURATION_
 import models as model_registry
 
 # Job outputs root. The macOS app points this at its Application Support
-# container via MVDEMIXER_OUTPUTS so demixes persist outside the repo;
+# container via UNMIXER_OUTPUTS so demixes persist outside the repo;
 # default keeps the historical repo-local outputs/ (used by the Gradio GUI).
-OUTPUTS_ROOT = os.environ.get("MVDEMIXER_OUTPUTS") or gui.OUTPUT_ROOT
+OUTPUTS_ROOT = os.environ.get("UNMIXER_OUTPUTS") or gui.OUTPUT_ROOT
 os.makedirs(OUTPUTS_ROOT, exist_ok=True)
 
 # Feature 4: persistence + health bookkeeping. _START_TIME is set at
@@ -95,7 +95,7 @@ import uvicorn
 
 HOST = "127.0.0.1"
 # The app launcher may override via env (e.g. testing alongside another copy).
-PORT = int(os.environ.get("MVDEMIXER_PORT", "7861"))
+PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
 
 STEM_NAMES = ("dialog", "music", "effect")
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# bundle-backend.sh — assemble the self-contained Python backend inside MVDemixer.app
+# bundle-backend.sh — assemble the self-contained Python backend inside unMixer.app
 #
 # Copies the repo venv + its Python.framework + backend sources + model + a
 # static ffmpeg into $TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Resources/backend.
@@ -11,7 +11,7 @@
 #
 # As an Xcode Run Script phase it uses $SRCROOT / $TARGET_BUILD_DIR /
 # $CONTENTS_FOLDER_PATH. Standalone:
-#   REPO_ROOT=/path/to/repo DEST_DIR=/path/to/MVDemixer.app ./bundle-backend.sh
+#   REPO_ROOT=/path/to/repo DEST_DIR=/path/to/unMixer.app ./bundle-backend.sh
 
 set -euo pipefail
 
@@ -218,10 +218,10 @@ codesign --force -s - "$BIN/ffmpeg" 2>/dev/null || true
 
 # --- 6. verify --------------------------------------------------------------
 echo "[bundle-backend] smoke-testing bundled python..."
-export MVDEMIXER_BUNDLE_VENV="$VENV"
+export UNMIXER_BUNDLE_VENV="$VENV"
 "$VENV/bin/python" -c "
 import os, sys
-v = os.environ['MVDEMIXER_BUNDLE_VENV']
+v = os.environ['UNMIXER_BUNDLE_VENV']
 assert os.path.realpath(sys.prefix) == os.path.realpath(v), sys.prefix
 import ssl, hashlib, sqlite3, lzma, decimal, ctypes, json
 print('stdlib ok, prefix=' + sys.prefix)

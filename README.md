@@ -1,4 +1,6 @@
-# MVSEP-CDX23-Cinematic-Sound-Demixing
+# unMixer
+
+Powered by the CDX23 cinematic demixing model (MVSEP-CDX23).
 
 ![unMixer — cinematic sound, separated](docs/images/unmixer-social-preview.png)
 
