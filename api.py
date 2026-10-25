@@ -31,6 +31,7 @@ import librosa
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO_DIR)
 import app as gui  # reuses extract_audio, get_model, OUTPUT_ROOT, MAX_DURATION_S
+import models as model_registry
 
 # Job outputs root. The macOS app points this at its Application Support
 # container via MVDEMIXER_OUTPUTS so demixes persist outside the repo;
@@ -56,9 +57,12 @@ _MAX_JOBS = 200  # bound the in-memory registry; job dirs on disk are kept
 
 
 def _job_view(job_id, job):
+    model = model_registry.get_model_def(job.get("model_id", model_registry.DEFAULT_MODEL_ID))
     return {
         "job_id": job_id,
         "filename": job["filename"],
+        "model_id": job.get("model_id", model_registry.DEFAULT_MODEL_ID),
+        "model_name": model["name"] if model else job.get("model_id", ""),
         "job_dir": job["job_dir"],
         "status": job["status"],          # queued|extracting|demixing|done|error
         "progress": job["progress"],      # 0.0 - 1.0
@@ -112,23 +116,57 @@ def _run_job(job_id, job):
             job["status"] = "queued"
             job["progress"] = 0.15
             job["message"] = "Waiting for the demixer \u2014 another job is running\u2026"
-        model = gui.get_model()
+        model_def = model_registry.get_model_def(
+            job.get("model_id", model_registry.DEFAULT_MODEL_ID))
+        if model_def is None:
+            raise RuntimeError(f"Unknown model: {job.get('model_id')}")
+        if not model_def["available"]:
+            raise RuntimeError(
+                f"Model {model_def['name']} is not connected yet "
+                "(its runner is missing on this machine).")
 
         with gui.demix_lock():
             with _jobs_lock:
                 job["status"] = "demixing"
                 job["progress"] = 0.5
-                job["message"] = f"Demixing {dur:.1f}s of audio on {model.device}..."
-            audio, sr = librosa.load(wav_path, mono=False, sr=44100)
-            if len(audio.shape) == 1:
-                audio = np.stack([audio, audio], axis=0)
-            result, _ = model.separate_music_file(audio.T, sr)
-
+                job["message"] = f"Demixing {dur:.1f}s of audio with {model_def['name']}..."
             stems = {}
-            for stem in STEM_NAMES:
-                out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
-                sf.write(out, result[stem], sr, subtype="PCM_16")
-                stems[stem] = out
+            if model_def["type"] == "cdx23":
+                model = gui.get_model(
+                    high_quality=model_def["high_quality"],
+                    shifts=model_def["shifts"], overlap=model_def["overlap"])
+                audio, sr = librosa.load(wav_path, mono=False, sr=44100)
+                if len(audio.shape) == 1:
+                    audio = np.stack([audio, audio], axis=0)
+                result, _ = model.separate_music_file(audio.T, sr)
+                for stem in STEM_NAMES:
+                    out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
+                    sf.write(out, result[stem], sr, subtype="PCM_16")
+                    stems[stem] = out
+                device = model.device
+            else:
+                # Isolated-venv runner: writes dialog/music/effect WAVs
+                # (silent where the model produces no stem) into a tmp dir.
+                import subprocess
+                run_dir = os.path.join(job_dir, "model_out")
+                os.makedirs(run_dir, exist_ok=True)
+                proc = subprocess.run(
+                    [model_def["python"], model_def["runner"],
+                     "--input", wav_path, "--out", run_dir],
+                    capture_output=True, text=True)
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"{model_def['name']} failed: "
+                        f"{(proc.stderr or proc.stdout or '').strip().splitlines()[-1:] }")
+                for stem in STEM_NAMES:
+                    src = os.path.join(run_dir, f"{stem}.wav")
+                    if not os.path.isfile(src):
+                        raise RuntimeError(
+                            f"{model_def['name']} produced no {stem}.wav")
+                    out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
+                    shutil.copyfile(src, out)
+                    stems[stem] = out
+                device = "subprocess"
 
         elapsed = time.time() - t_start
         with _jobs_lock:
@@ -136,7 +174,8 @@ def _run_job(job_id, job):
             job["status"] = "done"
             job["progress"] = 1.0
             job["message"] = (
-                f"Done in {elapsed:.0f}s - demixed {dur:.1f}s of audio on {model.device}."
+                f"Done in {elapsed:.0f}s - demixed {dur:.1f}s of audio "
+                f"with {model_def['name']} on {device}."
             )
         print(f"[api] job {job_id} done in {elapsed:.1f}s", flush=True)
     except Exception as e:
@@ -149,8 +188,18 @@ def health():
     return {"ok": True}
 
 
+@api.get("/api/models")
+def list_models():
+    return {"models": model_registry.public_models()}
+
+
 @api.post("/api/jobs")
-async def create_job(file: UploadFile = File(...)):
+async def create_job(file: UploadFile = File(...), model: str = model_registry.DEFAULT_MODEL_ID):
+    model_def = model_registry.get_model_def(model)
+    if model_def is None:
+        raise HTTPException(400, f"Unknown model: {model}")
+    if not model_def["available"]:
+        raise HTTPException(400, f"Model {model_def['name']} is not connected yet")
     original = os.path.basename(file.filename or "upload")
     raw_base = os.path.splitext(original)[0] or "upload"
     # keep the name filesystem- and header-safe (job dirs, stem files, downloads)
@@ -172,6 +221,7 @@ async def create_job(file: UploadFile = File(...)):
         raise HTTPException(400, f"Could not save upload: {e}")
     job = {
         "filename": original,
+        "model_id": model,
         "base": base,
         "job_dir": job_dir,
         "upload_path": upload_path,

@@ -183,10 +183,10 @@ for lp in "$FW/$PYVER/lib/libpython$PYVER.dylib" \
 done
 
 # --- 4. backend sources + model --------------------------------------------
-cp -f "$REPO_ROOT/api.py" "$REPO_ROOT/app.py" "$REPO_ROOT/inference.py" "$BACKEND/"
+cp -f "$REPO_ROOT/api.py" "$REPO_ROOT/app.py" "$REPO_ROOT/inference.py" "$REPO_ROOT/models.py" "$BACKEND/"
 rsync -a --delete --exclude '__pycache__/' "$REPO_ROOT/demucs4/" "$BACKEND/demucs4/"
 mkdir -p "$BACKEND/models"
-cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$BACKEND/models/"
+cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$REPO_ROOT/models/97d170e1-a778de4a.th" "$REPO_ROOT/models/97d170e1-e41a5468.th" "$BACKEND/models/" 2>/dev/null || cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$BACKEND/models/"
 
 # --- 5. static ffmpeg -------------------------------------------------------
 FFMPEG_SRC="$SCRIPT_DIR/bin/ffmpeg"

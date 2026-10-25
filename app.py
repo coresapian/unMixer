@@ -70,15 +70,43 @@ def demix_lock():
                 fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def get_model():
-    """Lazy singleton; thread-safe so concurrent first-requests load only once."""
-    global _model
-    if _model is None:
+_model_config = None
+
+
+def _resolve_model_config(high_quality, shifts, overlap):
+    """Env defaults (for A/B runs) overridden by explicit args.
+
+    MVDEMIXER_HIGH_QUALITY=1, MVDEMIXER_SHIFTS, MVDEMIXER_OVERLAP.
+    Defaults match the old behaviour: single checkpoint, shifts=1, overlap=0.8.
+    """
+    if high_quality is None:
+        high_quality = os.environ.get("MVDEMIXER_HIGH_QUALITY", "") in ("1", "true", "yes")
+    if shifts is None:
+        shifts = int(os.environ.get("MVDEMIXER_SHIFTS", "1"))
+    if overlap is None:
+        overlap = float(os.environ.get("MVDEMIXER_OVERLAP", "0.8"))
+    return (bool(high_quality), int(shifts), float(overlap))
+
+
+def get_model(high_quality=None, shifts=None, overlap=None):
+    """Lazy singleton; thread-safe so concurrent first-requests load only once.
+
+    Reloads if a different config is requested than the loaded one, so the
+    app/API can serve the 3-checkpoint ensemble without a code change.
+    A/B scripts should still prefer separate processes per config.
+    """
+    global _model, _model_config
+    config = _resolve_model_config(high_quality, shifts, overlap)
+    if _model is None or _model_config != config:
         with _model_lock:
-            if _model is None:
-                print("[gui] loading CDX23 model...", flush=True)
+            if _model is None or _model_config != config:
+                print(f"[gui] loading CDX23 model (high_quality={config[0]}, "
+                      f"shifts={config[1]}, overlap={config[2]})...", flush=True)
                 t0 = time.time()
-                _model = Demucs4_SeparationModel({"cpu": True})
+                _model = Demucs4_SeparationModel(
+                    {"cpu": True, "high_quality": config[0],
+                     "shifts": config[1], "overlap": config[2]})
+                _model_config = config
                 if DEVICE == "mps":
                     try:
                         _model.models = [m.to("mps") for m in _model.models]
@@ -89,7 +117,9 @@ def get_model():
                         del probe
                     except Exception as e:
                         print(f"[gui] MPS failed ({e}); falling back to CPU", flush=True)
-                        _model = Demucs4_SeparationModel({"cpu": True})
+                        _model = Demucs4_SeparationModel(
+                            {"cpu": True, "high_quality": config[0],
+                             "shifts": config[1], "overlap": config[2]})
                 print(f"[gui] model loaded on {_model.device} in {time.time() - t0:.1f}s",
                       flush=True)
     return _model

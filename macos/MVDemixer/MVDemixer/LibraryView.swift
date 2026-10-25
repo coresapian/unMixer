@@ -5,7 +5,6 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var persistence: PersistenceController
     @EnvironmentObject private var appState: AppState
-    @Environment(\.openWindow) private var openWindow
     @State private var pendingDelete: DemixRecord?
 
     var body: some View {
@@ -53,7 +52,7 @@ struct LibraryView: View {
     private func openInMixer(_ record: DemixRecord) {
         guard let source = record.mixSource() else { return }
         appState.mixerSource = source
-        openWindow(id: "mixer")
+        appState.selectedTab = 2
     }
 }
 
