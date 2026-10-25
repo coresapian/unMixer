@@ -233,8 +233,16 @@ final class MixerModel: ObservableObject {
     // MARK: - Export
 
     static func resolveFFmpeg() -> String {
+        let fm = FileManager.default
+        // Prefer the ffmpeg bundled inside the app (Contents/Resources/
+        // backend/bin, staged by bundle-backend.sh) so mixer export
+        // works on machines without Homebrew.
+        if let res = Bundle.main.resourceURL {
+            let bundled = res.appendingPathComponent("backend/bin/ffmpeg").path
+            if fm.isExecutableFile(atPath: bundled) { return bundled }
+        }
         for c in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
-            where FileManager.default.isExecutableFile(atPath: c) {
+            where fm.isExecutableFile(atPath: c) {
             return c
         }
         return "ffmpeg" // last resort: PATH lookup via /usr/bin/env
@@ -305,6 +313,34 @@ final class MixerModel: ObservableObject {
     }
 }
 
+// MARK: - Video surface
+
+/// NSViewRepresentable wrapper around AVPlayerView.
+///
+/// Replaces AVKit's SwiftUI `VideoPlayer`, which crashes this app on
+/// macOS 26: while SwiftUI builds the Mixer window, its representable
+/// machinery for `VideoPlayer` forces generic-metadata instantiation
+/// inside Apple's _AVKit_SwiftUI framework, which dies in
+/// `getSuperclassMetadata` (EXC_CRASH/SIGABRT) before the view exists.
+/// AVPlayerView is a plain AppKit class and never enters that
+/// metadata chain. Playback state stays in MixerModel's AVPlayer;
+/// this view only displays it.
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .default
+        view.videoGravity = .resizeAspect
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        if view.player !== player { view.player = player }
+    }
+}
+
 // MARK: - Mixer view
 
 struct MixerView: View {
@@ -352,7 +388,7 @@ struct MixerView: View {
     private var videoSection: some View {
         Group {
             if let player = model.player {
-                VideoPlayer(player: player)
+                PlayerView(player: player)
                     .frame(minHeight: 280)
                     .cornerRadius(8)
             }
