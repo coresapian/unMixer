@@ -1,5 +1,7 @@
 # MVSEP-CDX23-Cinematic-Sound-Demixing
 
+![unMixer — cinematic sound, separated](docs/images/unmixer-social-preview.png)
+
 Model for [Sound demixing challenge 2023: Cinematic Sound Demixing Track - CDX'23](https://www.aicrowd.com/challenges/sound-demixing-challenge-2023). Model performs separation of music into 3 stems "dialog (speech)", "effect (sfx)", "music". Model was trained on [DnR dataset](https://zenodo.org/record/5574713).  It based on [Demucs4](https://github.com/facebookresearch/demucs). Test set in CDX23 contest was very different from DnR train data. So we released best models with best metrics for DnR test set. 
 
 ## Usage
