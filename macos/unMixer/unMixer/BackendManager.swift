@@ -123,7 +123,7 @@ final class BackendManager: ObservableObject {
         env["PATH"] = brewBin + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         // Job outputs live in Application Support (see AppPaths) — never
         // inside the app bundle (read-only once signed) or the checkout.
-        env["MVDEMIXER_OUTPUTS"] = AppPaths.outputsRoot.path
+        env["UNMIXER_OUTPUTS"] = AppPaths.outputsRoot.path
         proc.environment = env
         // Never attach an unread Pipe: uvicorn logs every request and a
         // filled 64KB pipe buffer would block the child forever.

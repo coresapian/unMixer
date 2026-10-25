@@ -79,8 +79,25 @@ final class MixerModel: ObservableObject {
         let title: String
         var level: Double        // 0...1
         var muted: Bool = false
+        var pan: Double = 0      // -1 = left, 0 = centre, +1 = right
+        var solo: Bool = false
         var id: String { key }
         var effectiveLevel: Double { muted ? 0 : level }
+    }
+
+    /// Solo-aware playback level: if any track is soloed, every
+    /// non-solo track is silent regardless of its own level/mute.
+    func playbackLevel(for ch: Channel) -> Double {
+        if ch.muted { return 0 }
+        if channels.contains(where: { $0.solo }) && !ch.solo { return 0 }
+        return ch.level
+    }
+
+    private func refreshNodeLevels() {
+        for ch in channels {
+            nodes[ch.key]?.volume = Float(playbackLevel(for: ch))
+            nodes[ch.key]?.pan = Float(ch.pan)
+        }
     }
 
     @Published var channels: [Channel]
@@ -136,7 +153,8 @@ final class MixerModel: ObservableObject {
                 engine.connect(node, to: engine.mainMixerNode,
                                format: file.processingFormat)
                 node.scheduleFile(file, at: nil)
-                node.volume = Float(ch.effectiveLevel)
+                node.volume = Float(playbackLevel(for: ch))
+                node.pan = Float(ch.pan)
                 files[ch.key] = file
                 nodes[ch.key] = node
             }
@@ -150,20 +168,31 @@ final class MixerModel: ObservableObject {
     }
 
     private func observeTime() {
+        // Queue nil + a MainActor Task is the safe shape: a periodic
+        // observer fired from AVFoundation is not a MainActor task, so
+        // MainActor.assumeIsolated here was not a guarantee, and the
+        // observer is the only thing driving the playhead. If it stops,
+        // the playhead freezes even though the video keeps playing.
         timeObserver = player?.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.15, preferredTimescale: 600),
-            queue: .main) { [weak self] t in
-            // Runs on .main (queue above), so this is sound.
-            MainActor.assumeIsolated {
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+            queue: nil) { [weak self] t in
+            let s = CMTimeGetSeconds(t)
+            guard s.isFinite else { return }
+            Task { @MainActor [weak self] in
                 guard let self else { return }
-                let s = CMTimeGetSeconds(t)
-                guard s.isFinite else { return }
                 self.currentTime = s
                 if self.duration > 0, s >= self.duration - 0.05 {
                     self.pause()
                 }
             }
         }
+    }
+
+    /// Re-adds the time observer if it was ever removed. Called on
+    /// appear and on play, so switching tabs can never leave the
+    /// playhead frozen for the rest of the session.
+    func ensureTimeObserver() {
+        if timeObserver == nil { observeTime() }
     }
 
     func teardown() {
@@ -238,13 +267,25 @@ final class MixerModel: ObservableObject {
     func setLevel(_ key: String, _ value: Double) {
         guard let i = channels.firstIndex(where: { $0.key == key }) else { return }
         channels[i].level = value
-        nodes[key]?.volume = Float(channels[i].effectiveLevel)
+        nodes[key]?.volume = Float(playbackLevel(for: channels[i]))
     }
 
     func toggleMute(_ key: String) {
         guard let i = channels.firstIndex(where: { $0.key == key }) else { return }
         channels[i].muted.toggle()
-        nodes[key]?.volume = Float(channels[i].effectiveLevel)
+        nodes[key]?.volume = Float(playbackLevel(for: channels[i]))
+    }
+
+    func toggleSolo(_ key: String) {
+        guard let i = channels.firstIndex(where: { $0.key == key }) else { return }
+        channels[i].solo.toggle()
+        refreshNodeLevels()
+    }
+
+    func setPan(_ key: String, _ value: Double) {
+        guard let i = channels.firstIndex(where: { $0.key == key }) else { return }
+        channels[i].pan = value
+        nodes[key]?.pan = Float(value)
     }
 
     // MARK: - Transport
@@ -253,8 +294,9 @@ final class MixerModel: ObservableObject {
 
     func play() {
         guard loadError == nil else { return }
+        let wasRunning = engine.isRunning
         do {
-            if !engine.isRunning { try engine.start() }
+            if !wasRunning { try engine.start() }
         } catch {
             loadError = "Audio engine failed to start:\n\(error.localizedDescription)"
             return
@@ -263,6 +305,10 @@ final class MixerModel: ObservableObject {
             seek(to: 0, resume: true)
             return
         }
+        // After an engine stop (tab switch / teardown), the scheduled
+        // segments need re-seating at the current time, otherwise the
+        // stems restart from 0 while the video plays from currentTime.
+        if !wasRunning { seek(to: currentTime, resume: false) }
         nodes.values.forEach { if !$0.isPlaying { $0.play() } }
         player?.isMuted = true
         player?.play()
@@ -292,8 +338,10 @@ final class MixerModel: ObservableObject {
                 node.scheduleSegment(file, startingFrame: startFrame,
                                      frameCount: frameCount, at: nil)
             }
-            node.volume = Float(
-                channels.first(where: { $0.key == key })?.effectiveLevel ?? 0.8)
+            if let ch = channels.first(where: { $0.key == key }) {
+                node.volume = Float(playbackLevel(for: ch))
+                node.pan = Float(ch.pan)
+            }
         }
         if wasPlaying { play() }
     }
@@ -399,7 +447,10 @@ private struct PlayerView: NSViewRepresentable {
     func makeNSView(context: Context) -> AVPlayerView {
         let view = AVPlayerView()
         view.player = player
-        view.controlsStyle = .default
+        // No built-in controls: AVPlayerView's own play/pause would drive
+        // the video without the stem engine and without the model, so
+        // the transport bar is the single source of truth for playback.
+        view.controlsStyle = .none
         view.videoGravity = .resizeAspect
         return view
     }
@@ -426,15 +477,15 @@ struct MixerView: View {
             if let err = model.loadError {
                 Spacer()
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 40)).foregroundStyle(.orange)
-                Text(err).multilineTextAlignment(.center)
+                    .font(.system(size: 40)).foregroundStyle(Color.brandSignal)
+                Text(err).font(.brand(size: 14)).multilineTextAlignment(.center)
                 Spacer()
             } else {
                 // Preview on top, timeline below — Resolve / Final Cut layout.
                 if let player = model.player {
                     PlayerView(player: player)
                         .frame(height: 260)
-                        .cornerRadius(8)
+                        .cornerRadius(0)
                         .padding()
                 }
                 transportBar
@@ -447,8 +498,14 @@ struct MixerView: View {
                     .padding()
             }
         }
-        .frame(minWidth: 860, minHeight: 620)
-        .onAppear { model.loadWaveforms() }
+        .frame(minWidth: 860, minHeight: 720)
+        .onAppear {
+            model.loadWaveforms()
+            // TabView fires onDisappear (teardown) on tab switch, so
+            // re-adding the observer here is what keeps the playhead
+            // moving after coming back to the Mixer tab.
+            model.ensureTimeObserver()
+        }
         .onDisappear {
             model.teardown()
             // Remember the channel levels on the Library record.
@@ -469,13 +526,13 @@ struct MixerView: View {
             }
             .buttonStyle(.plain)
             Text(timeString(model.currentTime))
-                .font(.caption).monospacedDigit()
+                .font(.brand(size: 12)).monospacedDigit()
             Text("/ \(timeString(model.duration))")
-                .font(.caption).monospacedDigit()
-                .foregroundStyle(.secondary)
+                .font(.brand(size: 12)).monospacedDigit()
+                .foregroundStyle(Color.brandMuted)
             Spacer()
             Text(source.baseName)
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
                 .lineLimit(1).truncationMode(.middle)
         }
     }
@@ -483,12 +540,13 @@ struct MixerView: View {
     private var exportSection: some View {
         HStack(spacing: 10) {
             Button("Export…") { showExporter() }
+                .buttonStyle(.brandSecondary)
                 .disabled(model.isExporting)
             if model.isExporting {
                 ProgressView().scaleEffect(0.7)
             }
             if let msg = model.exportMessage {
-                Text(msg).font(.caption).foregroundStyle(.secondary)
+                Text(msg).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
                     .lineLimit(2)
             }
             Spacer()
@@ -541,20 +599,48 @@ private struct TimelineView: View {
                             peaks: model.waveforms[ch.key] ?? [],
                             color: color(for: ch.key),
                             waveWidth: waveWidth,
+                            dimmed: ch.muted || (model.channels.contains(where: { $0.solo }) && !ch.solo),
                             onMute: { model.toggleMute(ch.key) },
-                            onLevel: { model.setLevel(ch.key, $0) })
+                            onSolo: { model.toggleSolo(ch.key) },
+                            onLevel: { model.setLevel(ch.key, $0) },
+                            onPan: { model.setPan(ch.key, $0) })
                         Divider()
                     }
                 }
-                // Playhead across the whole timeline.
+                // Playhead across the whole timeline (signal colour, not system red).
                 Rectangle()
-                    .fill(Color.red)
+                    .fill(Color.brandPlayhead)
                     .frame(width: 2, height: geo.size.height)
                     .offset(x: playheadX)
                     .allowsHitTesting(false)
+                // Playhead grab handle: a wide invisible strip centred
+                // on the signal line, so the playhead itself can be
+                // grabbed and dragged, not just the waveform area.
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
+                    .frame(width: 24, height: geo.size.height)
+                    .offset(x: playheadX - 12)
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                guard model.duration > 0 else { return }
+                                let absoluteX = playheadX - 12 + value.location.x
+                                let f = min(1, max(0, (absoluteX - headerWidth) / waveWidth))
+                                scrubTime = f * model.duration
+                            }
+                            .onEnded { _ in
+                                if let t = scrubTime { model.seek(to: t) }
+                                scrubTime = nil
+                            }
+                    )
                 // Scrub surface: waveform area only, so volume sliders
-                // in the headers keep their own drags.
-                Color.clear
+                // in the headers keep their own drags. Rectangle (not
+                // Color.clear) with an explicit content shape, so taps
+                // and drags reliably hit-test here.
+                Rectangle()
+                    .fill(Color.clear)
+                    .contentShape(Rectangle())
                     .frame(width: waveWidth, height: geo.size.height)
                     .offset(x: headerWidth)
                     .gesture(
@@ -571,15 +657,15 @@ private struct TimelineView: View {
                     )
             }
         }
-        .frame(height: 216)
+        .frame(height: 312)
     }
 
     private func rulerRow(waveWidth: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach([0.0, 0.25, 0.5, 0.75, 1.0], id: \.self) { f in
                 Text(timeString(f * model.duration))
-                    .font(.caption).monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .font(.brand(size: 12)).monospacedDigit()
+                    .foregroundStyle(Color.brandMuted)
                     .offset(x: headerWidth + CGFloat(f) * waveWidth)
             }
         }
@@ -588,9 +674,9 @@ private struct TimelineView: View {
 
     private func color(for key: String) -> Color {
         switch key {
-        case "dialog": return .blue
-        case "music": return .purple
-        default: return .orange
+        case "dialog": return .brandStemDialog
+        case "music": return .brandStemMusic
+        default: return .brandStemEffect
         }
     }
 
@@ -606,38 +692,68 @@ private struct TrackRow: View {
     let peaks: [Float]
     let color: Color
     let waveWidth: CGFloat
+    let dimmed: Bool
     let onMute: () -> Void
+    let onSolo: () -> Void
     let onLevel: (Double) -> Void
+    let onPan: (Double) -> Void
+
+    private var panLabel: String {
+        if channel.pan < -0.05 { return "L \(Int(-channel.pan * 100))%" }
+        if channel.pan > 0.05 { return "R \(Int(channel.pan * 100))%" }
+        return "C"
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            // Track header: mute, name, volume.
+            // Track header: mute, solo, name, volume, pan — each track
+            // adjustable individually.
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Button(action: onMute) {
                         Image(systemName: channel.muted
                             ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .foregroundStyle(channel.muted ? .red : .primary)
+                            .foregroundStyle(channel.muted ? Color.brandSignal : Color.brandText)
                     }
                     .buttonStyle(.plain)
                     .help(channel.muted ? "Unmute" : "Mute")
-                    Text(channel.title).fontWeight(.medium)
+                    Button(action: onSolo) {
+                        Text("S")
+                            .font(.brand(size: 12)).fontWeight(.bold)
+                            .foregroundStyle(channel.solo ? Color.brandAccent : .secondary)
+                            .frame(width: 18, height: 18)
+                            .background(channel.solo ? Color.brandAccent.opacity(0.25) : Color.clear)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(channel.solo ? "Unsolo" : "Solo (silence the other tracks)")
+                    Text(channel.title).font(.brand(size: 13, weight: .medium))
                     Spacer()
                     Text("\(Int(channel.level * 100))%")
-                        .font(.caption).monospacedDigit()
+                        .font(.brand(size: 12)).monospacedDigit()
                 }
                 Slider(value: Binding(
                     get: { channel.level },
-                    set: { onLevel($0) }), in: 0...1) { Text(channel.title) }
+                    set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
+                HStack(spacing: 6) {
+                    Text("Pan").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                    Slider(value: Binding(
+                        get: { channel.pan },
+                        set: { onPan($0) }), in: -1...1) { Text("\(channel.title) pan") }
+                    Text(panLabel)
+                        .font(.brand(size: 12)).monospacedDigit()
+                        .frame(width: 36, alignment: .trailing)
+                }
             }
             .frame(width: 180)
             .padding(.horizontal, 8)
-            // Waveform lane, aligned to the shared time axis.
-            WaveformView(peaks: peaks, color: color, dimmed: channel.muted)
+            // Waveform lane, aligned to the shared time axis. Dimmed
+            // when muted or when another track is soloed.
+            WaveformView(peaks: peaks, color: color, dimmed: dimmed)
                 .frame(width: waveWidth, height: 64)
-                .background(Color.primary.opacity(0.04))
+                .background(Color.brandSurface2)
         }
-        .frame(height: 64)
+        .frame(height: 96)
     }
 }
 

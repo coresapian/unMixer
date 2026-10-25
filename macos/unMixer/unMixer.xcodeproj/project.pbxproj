@@ -16,7 +16,12 @@
 		A1B2C3D4E5F60038 /* AuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60028 /* AuthManager.swift */; };
 		A1B2C3D4E5F60039 /* SignInView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60029 /* SignInView.swift */; };
 		A1B2C3D4E5F6003A /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002A /* LibraryView.swift */; };
-		A1B2C3D4E5F6003B /* MVDemixer.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002B /* MVDemixer.xcdatamodeld */; };
+		A1B2C3D4E5F60061 /* Brand.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60060 /* Brand.swift */; };
+		A1B2C3D4E5F60066 /* IBMPlexMono-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60062 /* IBMPlexMono-Regular.ttf */; };
+		A1B2C3D4E5F60067 /* IBMPlexMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */; };
+		A1B2C3D4E5F60068 /* IBMPlexMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */; };
+		A1B2C3D4E5F60069 /* IBMPlexMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */; };
+		A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */; };
 		A1B2C3D4E5F6003C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002D /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -30,10 +35,15 @@
 		A1B2C3D4E5F60028 /* AuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthManager.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60029 /* SignInView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInView.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6002A /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
-		A1B2C3D4E5F6002B /* MVDemixer.xcdatamodeld */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodeld; path = MVDemixer.xcdatamodeld; sourceTree = "<group>"; };
-		A1B2C3D4E5F6002C /* MVDemixer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = MVDemixer.entitlements; sourceTree = "<group>"; };
+		A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodeld; path = unMixer.xcdatamodeld; sourceTree = "<group>"; };
+		A1B2C3D4E5F6002C /* unMixer.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = unMixer.entitlements; sourceTree = "<group>"; };
 		A1B2C3D4E5F6002D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		A1B2C3D4E5F60025 /* MVDemixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MVDemixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1B2C3D4E5F60060 /* Brand.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Brand.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60062 /* IBMPlexMono-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-Regular.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-Medium.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-SemiBold.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-Bold.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F60025 /* unMixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = unMixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,7 +57,7 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		A1B2C3D4E5F60002 /* MVDemixer */ = {
+		A1B2C3D4E5F60002 /* unMixer */ = {
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F60003 /* Sources */,
@@ -67,18 +77,23 @@
 				A1B2C3D4E5F60028 /* AuthManager.swift */,
 				A1B2C3D4E5F60029 /* SignInView.swift */,
 				A1B2C3D4E5F6002A /* LibraryView.swift */,
-				A1B2C3D4E5F6002B /* MVDemixer.xcdatamodeld */,
-				A1B2C3D4E5F6002C /* MVDemixer.entitlements */,
+				A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */,
+				A1B2C3D4E5F6002C /* unMixer.entitlements */,
 				A1B2C3D4E5F6002D /* Assets.xcassets */,
+				A1B2C3D4E5F60060 /* Brand.swift */,
+				A1B2C3D4E5F60062 /* IBMPlexMono-Regular.ttf */,
+				A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */,
+				A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */,
+				A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */,
 			);
 			name = Sources;
-			path = MVDemixer;
+			path = unMixer;
 			sourceTree = "<group>";
 		};
 		A1B2C3D4E5F60004 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A1B2C3D4E5F60025 /* MVDemixer.app */,
+				A1B2C3D4E5F60025 /* unMixer.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -86,9 +101,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A1B2C3D4E5F60010 /* MVDemixer */ = {
+		A1B2C3D4E5F60010 /* unMixer */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "MVDemixer" */;
+			buildConfigurationList = A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "unMixer" */;
 			buildPhases = (
 				A1B2C3D4E5F60011 /* Sources */,
 				A1B2C3D4E5F60013 /* Frameworks */,
@@ -99,9 +114,9 @@
 			);
 			dependencies = (
 			);
-			name = MVDemixer;
-			productName = MVDemixer;
-			productReference = A1B2C3D4E5F60025 /* MVDemixer.app */;
+			name = unMixer;
+			productName = unMixer;
+			productReference = A1B2C3D4E5F60025 /* unMixer.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -113,7 +128,7 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 1600;
 			};
-			buildConfigurationList = A1B2C3D4E5F60041 /* Build configuration list for PBXProject "MVDemixer" */;
+			buildConfigurationList = A1B2C3D4E5F60041 /* Build configuration list for PBXProject "unMixer" */;
 			compatibilityVersion = "Xcode 16.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
@@ -125,7 +140,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A1B2C3D4E5F60010 /* MVDemixer */,
+				A1B2C3D4E5F60010 /* unMixer */,
 			);
 		};
 /* End PBXProject section */
@@ -136,6 +151,10 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1B2C3D4E5F6003C /* Assets.xcassets in Resources */,
+				A1B2C3D4E5F60066 /* IBMPlexMono-Regular.ttf in Resources */,
+				A1B2C3D4E5F60067 /* IBMPlexMono-Medium.ttf in Resources */,
+				A1B2C3D4E5F60068 /* IBMPlexMono-SemiBold.ttf in Resources */,
+				A1B2C3D4E5F60069 /* IBMPlexMono-Bold.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -172,7 +191,8 @@
 				A1B2C3D4E5F60038 /* AuthManager.swift in Sources */,
 				A1B2C3D4E5F60039 /* SignInView.swift in Sources */,
 				A1B2C3D4E5F6003A /* LibraryView.swift in Sources */,
-				A1B2C3D4E5F6003B /* MVDemixer.xcdatamodeld in Sources */,
+				A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */,
+				A1B2C3D4E5F60061 /* Brand.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -219,7 +239,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
-				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
+				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
@@ -240,7 +260,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
-				CODE_SIGN_ENTITLEMENTS = MVDemixer/MVDemixer.entitlements;
+				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
@@ -255,7 +275,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A1B2C3D4E5F60041 /* Build configuration list for PBXProject "MVDemixer" */ = {
+		A1B2C3D4E5F60041 /* Build configuration list for PBXProject "unMixer" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1B2C3D4E5F60051 /* Debug */,
@@ -264,7 +284,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "MVDemixer" */ = {
+		A1B2C3D4E5F60042 /* Build configuration list for PBXNativeTarget "unMixer" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1B2C3D4E5F60053 /* Debug */,

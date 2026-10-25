@@ -58,8 +58,8 @@ final class AuthManager: ObservableObject {
     var isSignedIn: Bool { session != nil }
     var needsOnboarding: Bool { !didCompleteOnboarding }
 
-    private let onboardingKey = "MVDemixer.didCompleteOnboarding"
-    private let keychainService = "com.coresapian.mvdemixer.auth"
+    private let onboardingKey = "unMixer.didCompleteOnboarding"
+    private let keychainService = "com.coresapian.unMixer.auth"
     private let keychainAccount = "session"
 
     /// Retained for the lifetime of an in-flight Google web-auth session.
