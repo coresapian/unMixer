@@ -37,7 +37,7 @@ struct MetricsSummaryView: View {
             .font(.brand(size: 12))
             .foregroundStyle(Color.brandMuted)
             if let stems = metrics.stems {
-                ForEach(["dialog", "music", "effect"], id: \.self) { key in
+                ForEach(["dialog", "music", "effect", "vocals", "drums", "bass", "guitar", "piano", "other"], id: \.self) { key in
                     if let stem = stems[key] {
                         Text("\(key): RMS \(dbFSString(stem.rms)), peak \(dbFSString(stem.peak))")
                             .font(.brand(size: 12))
@@ -113,18 +113,31 @@ func mixSourceFromJobDir(jobID: String, filename: String,
     guard let items = try? FileManager.default.contentsOfDirectory(
         at: dir, includingPropertiesForKeys: nil),
           let videoURL = items.first(
-              where: { $0.lastPathComponent.hasPrefix("upload.") }),
-          let dialogURL = items.first(
-              where: { $0.lastPathComponent.hasSuffix("_dialog.wav") }),
-          let musicURL = items.first(
-              where: { $0.lastPathComponent.hasSuffix("_music.wav") }),
-          let effectURL = items.first(
-              where: { $0.lastPathComponent.hasSuffix("_effect.wav") })
+              where: { $0.lastPathComponent.hasPrefix("upload.") })
     else { return nil }
     let base = (filename as NSString).deletingPathExtension
-    return MixSource(id: jobID, baseName: base, videoURL: videoURL,
-                     dialogURL: dialogURL, musicURL: musicURL,
-                     effectURL: effectURL)
+    func stems(for keys: [(String, String)]) -> [MixStem]? {
+        var out: [MixStem] = []
+        for (key, title) in keys {
+            guard let url = items.first(
+                where: { $0.lastPathComponent.hasSuffix("_\(key).wav") }) else {
+                return nil
+            }
+            out.append(MixStem(key: key, title: title, url: url))
+        }
+        return out
+    }
+    let six: [(String, String)] = [("vocals", "Vocals"), ("drums", "Drums"),
+                                    ("bass", "Bass"), ("guitar", "Guitar"),
+                                    ("piano", "Piano"), ("other", "Other")]
+    if let stems = stems(for: six) {
+        return MixSource(id: jobID, baseName: base, videoURL: videoURL, stems: stems)
+    }
+    let three: [(String, String)] = [("dialog", "Dialog"), ("music", "Music"), ("effect", "Effect")]
+    if let stems = stems(for: three) {
+        return MixSource(id: jobID, baseName: base, videoURL: videoURL, stems: stems)
+    }
+    return nil
 }
 
 @MainActor
@@ -889,6 +902,16 @@ struct CompareView: View {
     let jobs: [ComparableJob]
     var onLoad: (ComparableJob) -> Void
 
+    /// Stem keys present in any selected job's metrics, in a stable
+    /// order (legacy trio first, then Demucs sources), so a 6-stem
+    /// job compares on all six tracks instead of only dialog/music/effect.
+    private var compareStemKeys: [String] {
+        let order = ["dialog", "music", "effect", "vocals", "drums", "bass", "guitar", "piano", "other"]
+        let present = Set(selectedJobs.compactMap { $0.metrics?.stems?.keys }.flatMap { $0 })
+        return order.filter { present.contains($0) }
+            + present.filter { !order.contains($0) }.sorted()
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var selectedFile: String?
     @State private var selectedIDs = Set<String>()
@@ -966,7 +989,7 @@ struct CompareView: View {
                             compareRow(label: "Input duration") { job in
                                 job.metrics?.inputDurationSeconds.map(secondsString) ?? "—"
                             }
-                            ForEach(["dialog", "music", "effect"], id: \.self) { key in
+                            ForEach(compareStemKeys, id: \.self) { key in
                                 compareRow(label: "\(key) RMS") { job in
                                     job.metrics?.stems?[key].map { dbFSString($0.rms) } ?? "—"
                                 }

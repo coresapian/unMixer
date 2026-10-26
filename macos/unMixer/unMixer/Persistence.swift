@@ -77,14 +77,42 @@ extension DemixRecord {
         }
     }
 
-    /// A MixSource when all four media files exist on THIS Mac.
+    /// A MixSource when all media files exist on THIS Mac.
     /// Nil for records synced via CloudKit whose audio lives on another Mac.
+    /// 6-stem records are detected by scanning the job dir for the six
+    /// Demucs files, regardless of the legacy dialog/music/effect path
+    /// fields (which hold vocals/drums/bass placeholders for 6s records).
     func mixSource() -> MixSource? {
-        guard let v = videoURL,
-              let d = stemURL(for: "dialog"),
+        guard let v = videoURL else { return nil }
+        let dir = v.deletingLastPathComponent()
+        let fm = FileManager.default
+        let six: [(String, String)] = [("vocals", "Vocals"), ("drums", "Drums"),
+                                        ("bass", "Bass"), ("guitar", "Guitar"),
+                                        ("piano", "Piano"), ("other", "Other")]
+        var sixStems: [MixStem] = []
+        var sixOK = true
+        for (key, title) in six {
+            if let url = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                .first(where: { $0.lastPathComponent.hasSuffix("_\(key).wav") }) {
+                sixStems.append(MixStem(key: key, title: title, url: url))
+            } else {
+                sixOK = false
+                break
+            }
+        }
+        if sixOK, sixStems.count == 6,
+           sixStems.allSatisfy({ fm.fileExists(atPath: $0.url.path) }) {
+            return MixSource(id: id?.uuidString ?? UUID().uuidString,
+                             baseName: (videoName as NSString?)?.deletingPathExtension ?? "video",
+                             videoURL: v, stems: sixStems,
+                             initialLevels: ["vocals": mixDialog, "drums": mixMusic,
+                                             "bass": mixEffect, "guitar": 0.8,
+                                             "piano": 0.8, "other": 0.8],
+                             recordID: id)
+        }
+        guard let d = stemURL(for: "dialog"),
               let m = stemURL(for: "music"),
               let e = stemURL(for: "effect") else { return nil }
-        let fm = FileManager.default
         guard fm.fileExists(atPath: v.path),
               fm.fileExists(atPath: d.path),
               fm.fileExists(atPath: m.path),
@@ -178,10 +206,20 @@ final class PersistenceController: ObservableObject {
                                                       includingPropertiesForKeys: nil) else {
             return nil
         }
-        guard let video = items.first(where: { $0.lastPathComponent.hasPrefix("upload.") }),
-              let dialog = items.first(where: { $0.lastPathComponent.hasSuffix("_dialog.wav") }),
-              let music = items.first(where: { $0.lastPathComponent.hasSuffix("_music.wav") }),
-              let effect = items.first(where: { $0.lastPathComponent.hasSuffix("_effect.wav") })
+        guard let video = items.first(where: { $0.lastPathComponent.hasPrefix("upload.") })
+        else { return nil }
+        // 6-stem job: store vocals/drums/bass in the legacy path fields
+        // as placeholders; mixSource() re-detects the six files from the
+        // job dir and ignores these placeholders for the track list.
+        let sixFiles = ["vocals", "drums", "bass"].map { key in
+            items.first(where: { $0.lastPathComponent.hasSuffix("_\(key).wav") })
+        }
+        let threeFiles = ["dialog", "music", "effect"].map { key in
+            items.first(where: { $0.lastPathComponent.hasSuffix("_\(key).wav") })
+        }
+        guard let dialog = sixFiles[0] ?? threeFiles[0],
+              let music = sixFiles[1] ?? threeFiles[1],
+              let effect = sixFiles[2] ?? threeFiles[2]
         else { return nil }
 
         let ctx = container.viewContext
@@ -223,14 +261,19 @@ final class PersistenceController: ObservableObject {
     }
 
     /// Remembers the mixer's channel levels on a Library record.
-    func updateMixLevels(for id: UUID, dialog: Double, music: Double, effect: Double) {
+    /// Only the three legacy fields exist in the store, so only the
+    /// dialog/music/effect (or their 6-stem analogues vocals/drums/bass)
+    /// levels are persisted; guitar/piano/other levels reset to 0.8
+    /// on reopen. That is a known v1 limit, not a silent remap: the
+    /// other three tracks are never written into the wrong fields.
+    func updateMixLevels(for id: UUID, levels: [String: Double]) {
         let req = DemixRecord.fetchRequest()
         req.predicate = NSPredicate(format: "id == %@", id as CVarArg)
         req.fetchLimit = 1
         guard let rec = try? container.viewContext.fetch(req).first else { return }
-        rec.mixDialog = dialog
-        rec.mixMusic = music
-        rec.mixEffect = effect
+        if let v = levels["dialog"] ?? levels["vocals"] { rec.mixDialog = v }
+        if let v = levels["music"] ?? levels["drums"] { rec.mixMusic = v }
+        if let v = levels["effect"] ?? levels["bass"] { rec.mixEffect = v }
         try? container.viewContext.save()
         fetchRecords()
     }

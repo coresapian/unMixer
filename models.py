@@ -45,7 +45,8 @@ def _default_models_root():
 MODELS_ROOT = os.environ.get("UNMIXER_MODELS_ROOT", _default_models_root())
 
 
-def _subprocess_model(model_id, name, description, real_stems, model_dir):
+def _subprocess_model(model_id, name, description, real_stems, model_dir,
+                      output_stems=("dialog", "music", "effect")):
     runner = os.path.join(MODELS_ROOT, model_dir, "run.py")
     python = os.path.join(MODELS_ROOT, model_dir, "venv", "bin", "python")
     return {
@@ -53,6 +54,10 @@ def _subprocess_model(model_id, name, description, real_stems, model_dir):
         "name": name,
         "description": description,
         "stems": real_stems,
+        # File stems the runner actually writes (and the Mixer shows).
+        # Default is the legacy dialog/music/effect trio; htdemucs-6s
+        # overrides it with its 6 separate sources, no summing.
+        "output_stems": list(output_stems),
         "type": "subprocess",
         "runner": runner,
         "python": python,
@@ -110,11 +115,13 @@ MODELS = [
         "Measured on an 8s clip on MPS: 1.9s vs 4.4s for FT, about 2.3x faster, at slightly lower quality; use it for a fast A/B against FT.",
         ["dialog", "music"], "htdemucs"),
     _subprocess_model(
-        "htdemucs-6s", "HTDemucs 6s (guitar + piano)",
-        "Music model (Demucs 6-source): vocals as proxy-dialog, drums+bass+other+guitar+piano summed as music. "
-        "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
-        "Guitar/piano are NOT separate Mixer stems; upstream caveat: piano has bleeding/artifacts.",
-        ["dialog", "music"], "htdemucs-6s"),
+        "htdemucs-6s", "HTDemucs 6s (separate stems)",
+        "Music model (Demucs 6-source) with 6 SEPARATE Mixer tracks, no summing: "
+        "vocals, drums, bass, guitar, piano, other. There is no effect track — "
+        "effect is not a Demucs source, and Demucs cannot split music from effects. "
+        "Upstream caveat: piano has bleeding/artifacts.",
+        ["vocals", "drums", "bass", "guitar", "piano", "other"], "htdemucs-6s",
+        output_stems=("vocals", "drums", "bass", "guitar", "piano", "other")),
     _subprocess_model(
         "bs-roformer-sw", "BS-RoFormer-SW 6-stem",
         "Music model (6 stems): vocals as proxy-dialog, drums+bass+guitar+piano+other summed as music. "

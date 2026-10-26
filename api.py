@@ -17,7 +17,7 @@ Endpoints:
                                                      fake cancel
   GET  /api/jobs/{job_id}/logs                    last N log lines for the job
                                                      (default 200)
-  GET  /api/jobs/{job_id}/stems/{filename}        dialog.wav | music.wav | effect.wav
+  GET  /api/jobs/{job_id}/stems/{filename}        <stem>.wav (per-model output stems)
 
 Batch queue (Feature 3): jobs are NOT run on per-job threads. Every
 created job is appended to a FIFO queue and a single worker thread
@@ -232,7 +232,7 @@ def compute_job_metrics(mix_path, stem_paths, model_def, device,
     """
     try:
         stems = {}
-        for name in STEM_NAMES:
+        for name in stem_paths:
             if name not in stem_paths:
                 continue
             with sf.SoundFile(stem_paths[name]) as f:
@@ -616,7 +616,8 @@ def _job_view(job_id, job):
         "metrics": job.get("metrics"),
         "stems": [
             {"name": name, "url": f"/api/jobs/{job_id}/stems/{name}.wav"}
-            for name in STEM_NAMES
+            for name in ((model.get("output_stems") if model else None)
+                         or list(job["stems"].keys()))
             if name in job["stems"]
         ],
     }
@@ -815,7 +816,7 @@ def _run_job(job_id, job):
                     raise RuntimeError(
                         f"{model_def['name']} failed: "
                         f"{(proc.stderr or proc.stdout or '').strip().splitlines()[-1:] }")
-                for stem in STEM_NAMES:
+                for stem in model_def.get("output_stems", STEM_NAMES):
                     src = os.path.join(run_dir, f"{stem}.wav")
                     if not os.path.isfile(src):
                         raise RuntimeError(
@@ -1161,9 +1162,11 @@ def job_logs(job_id: str, limit: int = _LOG_ENDPOINT_DEFAULT):
 
 @api.get("/api/jobs/{job_id}/stems/{filename}")
 def download_stem(job_id: str, filename: str):
-    if filename not in ("dialog.wav", "music.wav", "effect.wav"):
+    if not filename.endswith(".wav") or "/" in filename or "\\" in filename:
         raise HTTPException(404, "Unknown stem")
     name = filename[:-4]
+    if not name or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789_-" for c in name):
+        raise HTTPException(404, "Unknown stem")
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is None or job["status"] != "done" or name not in job["stems"]:
