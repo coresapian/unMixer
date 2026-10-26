@@ -15,30 +15,61 @@ struct MixSourceError: Error, LocalizedError {
     var errorDescription: String? { message }
 }
 
+struct MixStem: Identifiable {
+    let key: String
+    let title: String
+    let url: URL
+    var id: String { key }
+}
+
 struct MixSource: Identifiable {
     let id: String
     let baseName: String
     let videoURL: URL
-    let dialogURL: URL
-    let musicURL: URL
-    let effectURL: URL
-    /// Channel levels (0...1) used to prefill the strips: 0.8 for fresh jobs,
-    /// the record's last-used levels when reopened from the Library.
-    var initialLevels: (dialog: Double, music: Double, effect: Double) = (0.8, 0.8, 0.8)
+    /// Ordered stems for this job. 3 for cinematic models
+    /// (dialog/music/effect), 6 for HTDemucs 6s
+    /// (vocals/drums/bass/guitar/piano/other) — never summed.
+    let stems: [MixStem]
+    /// Channel levels (0...1) by stem key, used to prefill the strips:
+    /// 0.8 for fresh jobs, the record's last-used levels when reopened
+    /// from the Library (3-stem records only; 6-stem levels reset).
+    var initialLevels: [String: Double] = [:]
     /// Library record id when opened from the Library (nil for live jobs).
     var recordID: UUID?
 
-    func stemURL(for key: String) -> URL {
-        switch key {
-        case "dialog": return dialogURL
-        case "music": return musicURL
-        default: return effectURL
-        }
+    init(id: String, baseName: String, videoURL: URL, stems: [MixStem],
+         initialLevels: [String: Double] = [:], recordID: UUID? = nil) {
+        self.id = id
+        self.baseName = baseName
+        self.videoURL = videoURL
+        self.stems = stems
+        self.initialLevels = initialLevels
+        self.recordID = recordID
+    }
+
+    /// Legacy 3-stem convenience init (Persistence / Compare paths).
+    init(id: String, baseName: String, videoURL: URL,
+         dialogURL: URL, musicURL: URL, effectURL: URL,
+         initialLevels: (dialog: Double, music: Double, effect: Double) = (0.8, 0.8, 0.8),
+         recordID: UUID? = nil) {
+        self.init(id: id, baseName: baseName, videoURL: videoURL,
+                  stems: [MixStem(key: "dialog", title: "Dialog", url: dialogURL),
+                          MixStem(key: "music", title: "Music", url: musicURL),
+                          MixStem(key: "effect", title: "Effect", url: effectURL)],
+                  initialLevels: ["dialog": initialLevels.dialog,
+                                  "music": initialLevels.music,
+                                  "effect": initialLevels.effect],
+                  recordID: recordID)
+    }
+
+    func stemURL(for key: String) -> URL? {
+        stems.first(where: { $0.key == key })?.url
     }
 
     /// Builds a source from a finished live job by scanning its job dir.
     /// Stems are matched by filename suffix, not by reconstructed name, so
     /// this keeps working when api.py sanitizes odd upload filenames.
+    /// 6-stem jobs are tried first, then the legacy 3-stem trio.
     @MainActor
     static func fromJob(_ job: DemixJob) -> Result<MixSource, MixSourceError> {
         let dir = URL(fileURLWithPath: job.jobDir)
@@ -51,24 +82,30 @@ struct MixSource: Identifiable {
             where: { $0.lastPathComponent.hasPrefix("upload.") }) else {
             return .failure(MixSourceError(message: "Missing video (upload.*) in job folder:\n\(job.jobDir)"))
         }
-        var missing: [String] = []
-        func stem(_ key: String) -> URL? {
-            if let url = items.first(
-                where: { $0.lastPathComponent.hasSuffix("_\(key).wav") }) {
-                return url
+        func stems(for keys: [(String, String)]) -> [MixStem]? {
+            var out: [MixStem] = []
+            for (key, title) in keys {
+                guard let url = items.first(
+                    where: { $0.lastPathComponent.hasSuffix("_\(key).wav") }) else {
+                    return nil
+                }
+                out.append(MixStem(key: key, title: title, url: url))
             }
-            missing.append("\(key).wav")
-            return nil
+            return out
         }
-        guard let dialogURL = stem("dialog"),
-              let musicURL = stem("music"),
-              let effectURL = stem("effect") else {
-            return .failure(MixSourceError(message: "Missing files in job folder:\n" + missing.joined(separator: "\n")))
+        let six: [(String, String)] = [("vocals", "Vocals"), ("drums", "Drums"),
+                                        ("bass", "Bass"), ("guitar", "Guitar"),
+                                        ("piano", "Piano"), ("other", "Other")]
+        if let stems = stems(for: six) {
+            let base = (job.filename as NSString).deletingPathExtension
+            return .success(MixSource(id: job.id, baseName: base, videoURL: videoURL, stems: stems))
         }
-        let base = (job.filename as NSString).deletingPathExtension
-        return .success(MixSource(id: job.id, baseName: base, videoURL: videoURL,
-                                  dialogURL: dialogURL, musicURL: musicURL,
-                                  effectURL: effectURL))
+        let three: [(String, String)] = [("dialog", "Dialog"), ("music", "Music"), ("effect", "Effect")]
+        if let stems = stems(for: three) {
+            let base = (job.filename as NSString).deletingPathExtension
+            return .success(MixSource(id: job.id, baseName: base, videoURL: videoURL, stems: stems))
+        }
+        return .failure(MixSourceError(message: "Missing stem files in job folder:\n\(job.jobDir)"))
     }
 }
 
@@ -124,12 +161,10 @@ final class MixerModel: ObservableObject {
 
     init(source: MixSource) {
         self.source = source
-        let lv = source.initialLevels
-        channels = [
-            Channel(key: "dialog", title: "Dialog", level: lv.dialog),
-            Channel(key: "music", title: "Music", level: lv.music),
-            Channel(key: "effect", title: "Effect", level: lv.effect),
-        ]
+        channels = source.stems.map { stem in
+            Channel(key: stem.key, title: stem.title,
+                    level: source.initialLevels[stem.key] ?? 0.8)
+        }
         player = AVPlayer(url: source.videoURL)
         // Stems (AVAudioEngine) are the ONLY audio. The video file carries
         // the original full mix, so if AVPlayer audio is left on, the
@@ -141,15 +176,16 @@ final class MixerModel: ObservableObject {
         observeTime()
     }
 
-    /// Current channel levels, so the Library record can remember them.
-    func currentLevels() -> (dialog: Double, music: Double, effect: Double) {
-        (channels[0].level, channels[1].level, channels[2].level)
+    /// Current channel levels by stem key, so the Library record can
+    /// remember them (3-stem records only; see Persistence).
+    func currentLevels() -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: channels.map { ($0.key, $0.level) })
     }
 
     private func setupEngine() {
         do {
             for ch in channels {
-                let url = source.stemURL(for: ch.key)
+                guard let url = source.stemURL(for: ch.key) else { continue }
                 let file = try AVAudioFile(forReading: url)
                 let node = AVAudioPlayerNode()
                 engine.attach(node)
@@ -162,7 +198,8 @@ final class MixerModel: ObservableObject {
                 nodes[ch.key] = node
             }
             // Stem length is the reliable duration (video item may not be loaded yet).
-            if let f = files["dialog"] {
+            // Any stem works: all stems from one job share a length.
+            if let firstKey = source.stems.first?.key, let f = files[firstKey] {
                 duration = Double(f.length) / f.processingFormat.sampleRate
             }
         } catch {
@@ -219,9 +256,7 @@ final class MixerModel: ObservableObject {
     /// own WaveformShape, which renders them correctly; do NOT
     /// re-interpret them as peak magnitudes elsewhere.
     func loadWaveforms(sampleCount: Int = 8192) {
-        let urls = ["dialog": source.dialogURL,
-                    "music": source.musicURL,
-                    "effect": source.effectURL]
+        let urls = source.stems.map { ($0.key, $0.url) }
         for (key, url) in urls {
             Task.detached { [weak self] in
                 guard let samples = try? await WaveformAnalyzer()
@@ -337,20 +372,24 @@ final class MixerModel: ObservableObject {
         isExporting = true
         exportMessage = "Mixing…"
         let ffmpeg = Self.resolveFFmpeg()
-        let vol = Dictionary(uniqueKeysWithValues:
-            channels.map { ($0.key, $0.effectiveLevel) })
-        let volD: Double = vol["dialog"] ?? 0.8
-        let volM: Double = vol["music"] ?? 0.8
-        let volE: Double = vol["effect"] ?? 0.8
-        let filter = "[1:a]volume=\(volD)[d];"
-            + "[2:a]volume=\(volM)[m];"
-            + "[3:a]volume=\(volE)[e];"
-            + "[d][m][e]amix=inputs=3:duration=longest:dropout_transition=0[a]"
+        // N stems, in channel order: input 0 is the video, inputs
+        // 1...N are the stems, each volume-scaled then amix-ed.
+        var filterParts: [String] = []
+        var amixInputs: [String] = []
+        for (i, ch) in channels.enumerated() {
+            let tag = "s\(i)"
+            filterParts.append("[\(i + 1):a]volume=\(ch.effectiveLevel)[\(tag)]")
+            amixInputs.append("[\(tag)]")
+        }
+        let filter = filterParts.joined(separator: ";") + ";"
+            + amixInputs.joined()
+            + "amix=inputs=\(channels.count):duration=longest:dropout_transition=0[a]"
         var args: [String] = ["-hide_banner", "-loglevel", "error", "-y"]
         args += ["-i", source.videoURL.path]
-        args += ["-i", source.dialogURL.path]
-        args += ["-i", source.musicURL.path]
-        args += ["-i", source.effectURL.path]
+        for ch in channels {
+            guard let url = source.stemURL(for: ch.key) else { continue }
+            args += ["-i", url.path]
+        }
         args += ["-filter_complex", filter]
         args += ["-map", "0:v", "-map", "[a]"]
         args += ["-c:v", "copy", "-c:a", "aac", "-shortest"]
@@ -477,11 +516,11 @@ struct MixerView: View {
         }
         .onDisappear {
             model.teardown()
-            // Remember the channel levels on the Library record.
+            // Remember the channel levels on the Library record
+            // (3-stem records; 6-stem levels are not persisted, see Persistence).
             if let recordID = source.recordID {
-                let lv = model.currentLevels()
                 PersistenceController.shared.updateMixLevels(
-                    for: recordID, dialog: lv.dialog, music: lv.music, effect: lv.effect)
+                    for: recordID, levels: model.currentLevels())
             }
         }
     }
@@ -548,17 +587,19 @@ struct MixerView: View {
 // 32px per track: Dialog lined up, Music's waveform started 32px above
 // Music's header, Effect's waveform landed in Music's row, and
 // Effect's row sat empty. Both stacks now consume timelineRowHeight,
-// and the total is computed from it — never a second literal on
-// either side. Separators are explicit 1px rectangles of a known
-// height (not Divider, whose thickness is implicit), so the total is
-// exact on both sides: ruler 20 + 3 * (96 + 1) = 311.
+// and the total is computed from the channel count — never a second
+// literal on either side. Separators are explicit 1px rectangles of
+// a known height (not Divider, whose thickness is implicit), so the
+// total is exact on both sides for 3 tracks (311) and 6 tracks (602).
 private let timelineRulerHeight: CGFloat = 20
 private let timelineRowHeight: CGFloat = 96
 private let timelineSeparatorHeight: CGFloat = 1
-private let timelineTrackCount = 3
-private var timelineTotalHeight: CGFloat {
+/// Total timeline height for a given track count: ruler 20 +
+/// N * (96 + 1). 3 tracks = 311, 6 tracks = 602. Never a second
+/// literal on either side of the header/lane split.
+private func timelineTotalHeight(trackCount: Int) -> CGFloat {
     timelineRulerHeight
-        + CGFloat(timelineTrackCount) * (timelineRowHeight + timelineSeparatorHeight)
+        + CGFloat(trackCount) * (timelineRowHeight + timelineSeparatorHeight)
 }
 
 /// One shared time axis: a ruler, three waveform lanes (one per stem),
@@ -647,7 +688,7 @@ private struct TimelineView: View {
                                 .frame(height: timelineSeparatorHeight)
                         }
                     }
-                    .frame(width: headerWidth, height: timelineTotalHeight, alignment: .top)
+                    .frame(width: headerWidth, height: timelineTotalHeight(trackCount: model.channels.count), alignment: .top)
                     // Scrollable waveform area: ruler, lanes, playhead
                     // and scrub surface all share contentWidth, so they
                     // stay aligned at every scroll position and zoom.
@@ -680,7 +721,7 @@ private struct TimelineView: View {
                                 // (signal colour, not system red).
                                 Rectangle()
                                     .fill(Color.brandPlayhead)
-                                    .frame(width: 2, height: timelineTotalHeight)
+                                    .frame(width: 2, height: timelineTotalHeight(trackCount: model.channels.count))
                                     .offset(x: playheadX)
                                     .allowsHitTesting(false)
                                 // Invisible marker the follow logic
@@ -699,7 +740,7 @@ private struct TimelineView: View {
                                 Rectangle()
                                     .fill(Color.clear)
                                     .contentShape(Rectangle())
-                                    .frame(width: 24, height: timelineTotalHeight)
+                                    .frame(width: 24, height: timelineTotalHeight(trackCount: model.channels.count))
                                     .offset(x: playheadX - 12)
                                     .highPriorityGesture(
                                         DragGesture(minimumDistance: 0)
@@ -725,7 +766,7 @@ private struct TimelineView: View {
                                 Rectangle()
                                     .fill(Color.clear)
                                     .contentShape(Rectangle())
-                                    .frame(width: contentWidth, height: timelineTotalHeight)
+                                    .frame(width: contentWidth, height: timelineTotalHeight(trackCount: model.channels.count))
                                     .highPriorityGesture(
                                         DragGesture(minimumDistance: 0)
                                             .onChanged { value in
@@ -739,7 +780,7 @@ private struct TimelineView: View {
                                             }
                                     )
                             }
-                            .frame(width: contentWidth, height: timelineTotalHeight, alignment: .topLeading)
+                            .frame(width: contentWidth, height: timelineTotalHeight(trackCount: model.channels.count), alignment: .topLeading)
                         }
                         .coordinateSpace(name: "timelineScroll")
                         .onPreferenceChange(TimelineScrollOffsetKey.self) {
@@ -760,7 +801,7 @@ private struct TimelineView: View {
                     viewportWidth = max(100, $0 - headerWidth)
                 }
             }
-            .frame(height: timelineTotalHeight)
+            .frame(height: timelineTotalHeight(trackCount: model.channels.count))
         }
     }
 
@@ -843,9 +884,12 @@ private struct TimelineView: View {
 
     private func color(for key: String) -> Color {
         switch key {
-        case "dialog": return .brandStemDialog
-        case "music": return .brandStemMusic
-        default: return .brandStemEffect
+        case "dialog", "vocals": return .brandStemDialog
+        case "music", "drums": return .brandStemMusic
+        case "effect", "bass": return .brandStemEffect
+        case "guitar": return .brandAccent
+        case "piano": return .brandSignal
+        default: return .brandAccentSoft
         }
     }
 
