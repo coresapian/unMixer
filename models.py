@@ -104,6 +104,18 @@ MODELS = [
         "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix.",
         ["dialog", "music"], "htdemucs-ft"),
     _subprocess_model(
+        "htdemucs", "HTDemucs (single)",
+        "Music model (Demucs single, not the fine-tuned bag of 4): vocals as proxy-dialog, drums+bass+other summed as music. "
+        "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
+        "Measured on an 8s clip on MPS: 1.9s vs 4.4s for FT, about 2.3x faster, at slightly lower quality; use it for a fast A/B against FT.",
+        ["dialog", "music"], "htdemucs"),
+    _subprocess_model(
+        "htdemucs-6s", "HTDemucs 6s (guitar + piano)",
+        "Music model (Demucs 6-source): vocals as proxy-dialog, drums+bass+other+guitar+piano summed as music. "
+        "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
+        "Guitar/piano are NOT separate Mixer stems; upstream caveat: piano has bleeding/artifacts.",
+        ["dialog", "music"], "htdemucs-6s"),
+    _subprocess_model(
         "bs-roformer-sw", "BS-RoFormer-SW 6-stem",
         "Music model (6 stems): vocals as proxy-dialog, drums+bass+guitar+piano+other summed as music. "
         "Effect stem is silent — it cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
