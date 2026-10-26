@@ -22,6 +22,8 @@
 		A1B2C3D4E5F60068 /* IBMPlexMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */; };
 		A1B2C3D4E5F60069 /* IBMPlexMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */; };
 		A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */; };
+		A1B2C3D4E5F60073 /* DSWaveformImage in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60071 /* DSWaveformImage */; };
+		A1B2C3D4E5F60074 /* DSWaveformImageViews in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60072 /* DSWaveformImageViews */; };
 		A1B2C3D4E5F6003C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002D /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -51,6 +53,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1B2C3D4E5F60073 /* DSWaveformImage in Frameworks */,
+				A1B2C3D4E5F60074 /* DSWaveformImageViews in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -115,6 +119,10 @@
 			dependencies = (
 			);
 			name = unMixer;
+			packageProductDependencies = (
+				A1B2C3D4E5F60071 /* DSWaveformImage */,
+				A1B2C3D4E5F60072 /* DSWaveformImageViews */,
+			);
 			productName = unMixer;
 			productReference = A1B2C3D4E5F60025 /* unMixer.app */;
 			productType = "com.apple.product-type.application";
@@ -139,6 +147,9 @@
 			productRefGroup = A1B2C3D4E5F60004 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
+			packageReferences = (
+				A1B2C3D4E5F60070 /* XCRemoteSwiftPackageReference "DSWaveformImage" */,
+			);
 			targets = (
 				A1B2C3D4E5F60010 /* unMixer */,
 			);
@@ -197,6 +208,30 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A1B2C3D4E5F60070 /* XCRemoteSwiftPackageReference "DSWaveformImage" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/dmrschmidt/DSWaveformImage";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 14.0.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1B2C3D4E5F60071 /* DSWaveformImage */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D4E5F60070 /* XCRemoteSwiftPackageReference "DSWaveformImage" */;
+			productName = DSWaveformImage;
+		};
+		A1B2C3D4E5F60072 /* DSWaveformImageViews */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D4E5F60070 /* XCRemoteSwiftPackageReference "DSWaveformImage" */;
+			productName = DSWaveformImageViews;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1B2C3D4E5F60051 /* Debug */ = {
