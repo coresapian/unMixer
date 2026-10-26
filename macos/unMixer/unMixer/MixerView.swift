@@ -1,6 +1,8 @@
 import SwiftUI
 import AVKit
 import AVFoundation
+import DSWaveformImage
+import DSWaveformImageViews
 
 // MARK: - Mix source
 
@@ -107,8 +109,9 @@ final class MixerModel: ObservableObject {
     @Published var loadError: String?
     @Published var exportMessage: String?
     @Published var isExporting = false
-    /// Downsampled waveform peaks per stem (600 buckets, 0...1), filled
-    /// asynchronously after init so a long file does not block the UI.
+    /// DSWaveformImage analyzer samples per stem (8192, library
+    /// scale: 0 = loud, 1 = silence), filled asynchronously after
+    /// init so a long file does not block the UI.
     @Published var waveforms: [String: [Float]] = [:]
 
     private(set) var player: AVPlayer?
@@ -206,60 +209,26 @@ final class MixerModel: ObservableObject {
 
     // MARK: - Waveforms
 
-    /// Computes waveform peaks on a background task, then publishes them.
-    /// Reads each stem in 1-second chunks and samples (not every frame),
-    /// so a 50-minute stem does not need its full waveform in memory.
-    func loadWaveforms(bucketCount: Int = 600) {
+    /// Waveform data now comes from the DSWaveformImage library, not
+    /// from a hand-rolled peak scan. WaveformAnalyzer returns 8192
+    /// samples per stem (measured 1.9 s on a 3055 s stem), so zooming
+    /// has real detail to show instead of 600 stretched buckets.
+    /// NOTE on the sample scale, verified from the library's source
+    /// and by spike: the values are dB-derived and inverted — 0 is
+    /// loud, 1 is silence. They are passed straight to the library's
+    /// own WaveformShape, which renders them correctly; do NOT
+    /// re-interpret them as peak magnitudes elsewhere.
+    func loadWaveforms(sampleCount: Int = 8192) {
         let urls = ["dialog": source.dialogURL,
                     "music": source.musicURL,
                     "effect": source.effectURL]
-        Task.detached { [weak self] in
-            var result: [String: [Float]] = [:]
-            for (key, url) in urls {
-                result[key] = Self.waveformPeaks(url: url, bucketCount: bucketCount)
+        for (key, url) in urls {
+            Task.detached { [weak self] in
+                guard let samples = try? await WaveformAnalyzer()
+                    .samples(fromAudioAt: url, count: sampleCount) else { return }
+                await MainActor.run { self?.waveforms[key] = samples }
             }
-            await MainActor.run { self?.waveforms = result }
         }
-    }
-
-    nonisolated static func waveformPeaks(url: URL, bucketCount: Int) -> [Float] {
-        guard let file = try? AVAudioFile(forReading: url),
-              file.length > 0 else { return [] }
-        guard let format = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: file.processingFormat.sampleRate,
-            channels: file.processingFormat.channelCount,
-            interleaved: false) else { return [] }
-        var peaks = [Float](repeating: 0, count: bucketCount)
-        let total = file.length
-        let framesPerBucket = Double(total) / Double(bucketCount)
-        // Sample roughly 256 points per bucket: plenty for a display
-        // waveform, and ~100x cheaper than scanning every frame.
-        let stride = max(1, Int(framesPerBucket / 256))
-        let chunkFrames = AVAudioFrameCount(min(44100, total))
-        var offset: AVAudioFramePosition = 0
-        while offset < total {
-            let toRead = AVAudioFrameCount(min(Int64(chunkFrames), total - offset))
-            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: toRead) else { break }
-            file.framePosition = offset
-            do { try file.read(into: buffer, frameCount: toRead) } catch { break }
-            guard buffer.frameLength > 0,
-                  let data = buffer.floatChannelData else { break }
-            let channelCount = Int(buffer.format.channelCount)
-            var frame = 0
-            while frame < Int(buffer.frameLength) {
-                var peak: Float = 0
-                for ch in 0..<channelCount {
-                    peak = max(peak, abs(data[ch][frame]))
-                }
-                let bucket = min(bucketCount - 1,
-                                 Int((Double(offset) + Double(frame)) / framesPerBucket))
-                if peak > peaks[bucket] { peaks[bucket] = peak }
-                frame += stride
-            }
-            offset += AVAudioFramePosition(toRead)
-        }
-        return peaks.map { min(1, $0) }
     }
 
     // MARK: - Channels
@@ -572,6 +541,26 @@ struct MixerView: View {
 
 // MARK: - Timeline (Resolve / Final Cut style)
 
+// Timeline geometry — ONE source of truth, shared by the pinned header
+// column and the scrolling waveform lanes (Audacity's one-track-rect
+// rule, as a pattern only; no Audacity code is used here). The old code
+// gave headers 96px rows and lanes 64px rows, so every lane drifted
+// 32px per track: Dialog lined up, Music's waveform started 32px above
+// Music's header, Effect's waveform landed in Music's row, and
+// Effect's row sat empty. Both stacks now consume timelineRowHeight,
+// and the total is computed from it — never a second literal on
+// either side. Separators are explicit 1px rectangles of a known
+// height (not Divider, whose thickness is implicit), so the total is
+// exact on both sides: ruler 20 + 3 * (96 + 1) = 311.
+private let timelineRulerHeight: CGFloat = 20
+private let timelineRowHeight: CGFloat = 96
+private let timelineSeparatorHeight: CGFloat = 1
+private let timelineTrackCount = 3
+private var timelineTotalHeight: CGFloat {
+    timelineRulerHeight
+        + CGFloat(timelineTrackCount) * (timelineRowHeight + timelineSeparatorHeight)
+}
+
 /// One shared time axis: a ruler, three waveform lanes (one per stem),
 /// and a playhead that runs across all of them. Dragging or tapping the
 /// waveform area scrubs; the stems re-sync on release, matching the old
@@ -641,11 +630,11 @@ private struct TimelineView: View {
             GeometryReader { geo in
                 HStack(alignment: .top, spacing: 0) {
                     // Pinned track-header column: never scrolls away.
-                    // Heights mirror the scroll content exactly (20px
-                    // ruler spacer + 96px header + Divider per track),
+                    // Heights come from the shared timeline geometry
+                    // above (ruler + row + 1px separator per track),
                     // so headers stay aligned with their lanes.
                     VStack(spacing: 0) {
-                        Color.clear.frame(height: 20)
+                        Color.clear.frame(height: timelineRulerHeight)
                         ForEach(model.channels) { ch in
                             TrackHeaderView(
                                 channel: ch,
@@ -653,10 +642,12 @@ private struct TimelineView: View {
                                 onSolo: { model.toggleSolo(ch.key) },
                                 onLevel: { model.setLevel(ch.key, $0) },
                                 onPan: { model.setPan(ch.key, $0) })
-                            Divider()
+                            Rectangle()
+                                .fill(Color.brandLine)
+                                .frame(height: timelineSeparatorHeight)
                         }
                     }
-                    .frame(width: headerWidth, height: 312, alignment: .top)
+                    .frame(width: headerWidth, height: timelineTotalHeight, alignment: .top)
                     // Scrollable waveform area: ruler, lanes, playhead
                     // and scrub surface all share contentWidth, so they
                     // stay aligned at every scroll position and zoom.
@@ -670,9 +661,11 @@ private struct TimelineView: View {
                                             peaks: model.waveforms[ch.key] ?? [],
                                             color: color(for: ch.key),
                                             dimmed: ch.muted || (model.channels.contains(where: { $0.solo }) && !ch.solo))
-                                            .frame(width: contentWidth, height: 64)
+                                            .frame(width: contentWidth, height: timelineRowHeight)
                                             .background(Color.brandSurface2)
-                                        Divider()
+                                        Rectangle()
+                                            .fill(Color.brandLine)
+                                            .frame(height: timelineSeparatorHeight)
                                     }
                                 }
                                 // Scroll-offset reporter at the content's
@@ -687,7 +680,7 @@ private struct TimelineView: View {
                                 // (signal colour, not system red).
                                 Rectangle()
                                     .fill(Color.brandPlayhead)
-                                    .frame(width: 2, height: 312)
+                                    .frame(width: 2, height: timelineTotalHeight)
                                     .offset(x: playheadX)
                                     .allowsHitTesting(false)
                                 // Invisible marker the follow logic
@@ -706,7 +699,7 @@ private struct TimelineView: View {
                                 Rectangle()
                                     .fill(Color.clear)
                                     .contentShape(Rectangle())
-                                    .frame(width: 24, height: 312)
+                                    .frame(width: 24, height: timelineTotalHeight)
                                     .offset(x: playheadX - 12)
                                     .highPriorityGesture(
                                         DragGesture(minimumDistance: 0)
@@ -732,7 +725,7 @@ private struct TimelineView: View {
                                 Rectangle()
                                     .fill(Color.clear)
                                     .contentShape(Rectangle())
-                                    .frame(width: contentWidth, height: 312)
+                                    .frame(width: contentWidth, height: timelineTotalHeight)
                                     .highPriorityGesture(
                                         DragGesture(minimumDistance: 0)
                                             .onChanged { value in
@@ -746,7 +739,7 @@ private struct TimelineView: View {
                                             }
                                     )
                             }
-                            .frame(width: contentWidth, height: 312, alignment: .topLeading)
+                            .frame(width: contentWidth, height: timelineTotalHeight, alignment: .topLeading)
                         }
                         .coordinateSpace(name: "timelineScroll")
                         .onPreferenceChange(TimelineScrollOffsetKey.self) {
@@ -767,7 +760,7 @@ private struct TimelineView: View {
                     viewportWidth = max(100, $0 - headerWidth)
                 }
             }
-            .frame(height: 312)
+            .frame(height: timelineTotalHeight)
         }
     }
 
@@ -863,9 +856,41 @@ private struct TimelineView: View {
     }
 }
 
+/// Proper bordered button for the small mute/solo controls: the hit
+/// area is the whole 26x26 button (explicit frame + contentShape), not
+/// the glyph. Zero radius, brand styling. Active state colours carry
+/// the semantics: muted = signal colour, solo active = accent.
+private struct TrackControlButtonStyle: ButtonStyle {
+    let active: Bool
+    let activeColor: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(active ? activeColor : Color.brandText)
+            .background(active ? activeColor.opacity(0.18) : Color.brandSurface)
+            .overlay(Rectangle().stroke(active ? activeColor : Color.brandLine, lineWidth: 1))
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.7 : 1.0)
+    }
+}
+
 /// Track header only (mute, solo, name, volume, pan) — the left,
 /// pinned column of the timeline. Split out of the old TrackRow so
 /// headers can stay put while the waveform lanes scroll.
+///
+/// Layout rule (the old clipping bug, fixed): the old code set
+/// .frame(width: 180, height: 96) and THEN .padding(.horizontal, 8),
+/// so 196px of content was squeezed into the 180px column and the
+/// edges clipped. Padding now lives INSIDE the frame: the parent
+/// column sets the 180px width, this view only sets its height
+/// (the shared timelineRowHeight) and insets its own content by 8px
+/// each side, so nothing ever paints wider than the column. Sliders
+/// are native SwiftUI Sliders (VoiceOver adjustable trait + keyboard
+/// adjustment for free — never a custom drag-thumb slider here), with
+/// .labelsHidden() keeping their accessibility labels, and only short
+/// captions/values beside them: "Vol"/"Pan" + the value. The captions
+/// also inset the sliders from the column edges, so a thumb at either
+/// extreme never touches the edge.
 private struct TrackHeaderView: View {
     let channel: MixerModel.Channel
     let onMute: () -> Void
@@ -885,40 +910,52 @@ private struct TrackHeaderView: View {
                 Button(action: onMute) {
                     Image(systemName: channel.muted
                         ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .foregroundStyle(channel.muted ? Color.brandSignal : Color.brandText)
+                        .font(.system(size: 13))
+                        .frame(width: 26, height: 26)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TrackControlButtonStyle(
+                    active: channel.muted, activeColor: Color.brandSignal))
                 .help(channel.muted ? "Unmute" : "Mute")
                 Button(action: onSolo) {
                     Text("S")
                         .font(.brand(size: 12)).fontWeight(.bold)
-                        .foregroundStyle(channel.solo ? Color.brandAccent : .secondary)
-                        .frame(width: 18, height: 18)
-                        .background(channel.solo ? Color.brandAccent.opacity(0.25) : Color.clear)
-                        .clipShape(Circle())
+                        .frame(width: 26, height: 26)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TrackControlButtonStyle(
+                    active: channel.solo, activeColor: Color.brandAccent))
                 .help(channel.solo ? "Unsolo" : "Solo (silence the other tracks)")
                 Text(channel.title).font(.brand(size: 13, weight: .medium))
+                    .lineLimit(1).truncationMode(.tail)
                 Spacer()
                 Text("\(Int(channel.level * 100))%")
                     .font(.brand(size: 12)).monospacedDigit()
             }
-            Slider(value: Binding(
-                get: { channel.level },
-                set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
+            HStack(spacing: 6) {
+                Text("Vol").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                    .frame(width: 26, alignment: .leading)
+                Slider(value: Binding(
+                    get: { channel.level },
+                    set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
+                    .labelsHidden()
+                Text("\(Int(channel.level * 100))%")
+                    .font(.brand(size: 12)).monospacedDigit()
+                    .frame(width: 36, alignment: .trailing)
+            }
             HStack(spacing: 6) {
                 Text("Pan").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                    .frame(width: 26, alignment: .leading)
                 Slider(value: Binding(
                     get: { channel.pan },
                     set: { onPan($0) }), in: -1...1) { Text("\(channel.title) pan") }
+                    .labelsHidden()
                 Text(panLabel)
                     .font(.brand(size: 12)).monospacedDigit()
                     .frame(width: 36, alignment: .trailing)
             }
         }
-        .frame(width: 180, height: 96)
         .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(height: timelineRowHeight)
     }
 }
 
@@ -928,19 +965,18 @@ private struct WaveformView: View {
     let dimmed: Bool
 
     var body: some View {
-        Canvas { context, size in
-            guard !peaks.isEmpty, size.width > 0 else { return }
-            let bucketWidth = size.width / CGFloat(peaks.count)
-            let mid = size.height / 2
-            for (i, peak) in peaks.enumerated() {
-                let h = max(1, CGFloat(peak) * size.height * 0.9)
-                let rect = CGRect(
-                    x: CGFloat(i) * bucketWidth,
-                    y: mid - h / 2,
-                    width: max(1, bucketWidth - 0.5),
-                    height: h)
-                context.fill(Path(rect), with: .color(color.opacity(dimmed ? 0.25 : 0.8)))
-            }
+        // The waveform itself is drawn by DSWaveformImage's
+        // WaveformShape from the analyzer samples — a continuous
+        // mirrored envelope, not per-bucket boxes. Brand stem colour
+        // is passed in as the shape's fill, dimmed when muted/soloed.
+        ZStack {
+            WaveformShape(samples: peaks)
+                .fill(color.opacity(dimmed ? 0.25 : 0.8))
+            // Centre line, so the waveform reads as audio even in
+            // near-silent stretches where the envelope collapses.
+            Rectangle()
+                .fill(color.opacity(dimmed ? 0.15 : 0.35))
+                .frame(height: 0.5)
         }
     }
 }
