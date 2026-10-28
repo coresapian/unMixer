@@ -5,14 +5,18 @@ import SwiftUI
 /// First sign-in IS sign-up — Apple/Google own identity, there is no
 /// separate registration flow.
 ///
-/// Brand masthead: the coresapian inc. brandline with one blinking block
-/// cursor at the point of address, the four-rune masthead strip, the
-/// AppLogo (artwork untouched), and the unMixer title. Company name stays
-/// lowercase "coresapian inc." everywhere, including inside uppercase
-/// surroundings; the product name stays "unMixer", never uppercased.
+/// Brand masthead: the fixed coresapian inc. lockup (triangles mark,
+/// lowercase wordmark, exact tagline "Protect the CORE", one guard
+/// rune ᛉ beside the wordmark, one blinking block cursor at the
+/// point of address), the unMixer title, and the theme toggle.
+/// The old four-rune strip (ᛉ ᛟ ᚠ ᛏ) is removed: Othala
+/// (story/archive) has no meaning at an authorization gate, and a
+/// strip with no labels cannot carry meaning. The AppLogo waveform
+/// artwork is not the bible mark and is no longer used here; the
+/// asset file itself is untouched.
 struct SignInView: View {
     @EnvironmentObject private var auth: AuthManager
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.brandMode) private var mode
     @State private var busy = false
     @State private var errorText: String?
 
@@ -21,49 +25,32 @@ struct SignInView: View {
             BrandBackground().ignoresSafeArea()
             VStack(spacing: 18) {
                 // Masthead card: 3px accent top edge, surface fill,
-                // 1px line border.
+                // mode border, sketch radius + slight rotation on Paper.
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 0) {
-                        Text("ᛉ ")
-                            .foregroundStyle(Color.brandAccent)
-                        Text("coresapian inc.")
-                            .foregroundStyle(Color.brandAccent)
-                        Text(" // UNMIXER")
-                            .foregroundStyle(Color.brandAccent)
-                        BrandCursor()
-                    }
-                    .font(.brand(size: 11, weight: .medium))
-                    .tracking(1.2)
-                    HStack(spacing: 16) {
-                        Image("AppLogo")
-                            .resizable()
-                            .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 0))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("unMixer")
-                                .font(.brand(size: 32, weight: .bold))
-                                .foregroundStyle(Color.brandAccentDeep)
-                                .shadow(
-                                    color: Color.brandAccent.opacity(
-                                        scheme == .dark ? 0.38 : 0.18),
-                                    radius: 8, x: 0, y: 0)
-                        }
-                    }
-                    Text("Split any video's audio into dialog, music, and effects — right on your Mac.")
-                        .font(.brand(size: 13))
+                    BrandLockup()
+                    Text("unMixer")
+                        .brandType(.display, size: 32, weight: .bold)
+                        .foregroundStyle(Color.brandAccentDeep)
+                        .shadow(
+                            color: Color.brandAccent.opacity(
+                                mode == .screen ? 0.38 : 0),
+                            radius: 8, x: 0, y: 0)
+                    Text(Brand.voice(
+                        screen: "Split any video's audio into dialog, music, and effects — right on your Mac.",
+                        paper: "Any video's audio can be split into dialog, music, and effects, right on your Mac.",
+                        mode: mode))
+                        .brandType(.body, size: 13)
                         .foregroundStyle(Color.brandMuted)
                 }
                 .padding(20)
                 .brandMasthead()
-                .overlay(alignment: .topTrailing) {
-                    // Masthead rune strip: four runes at most, beside
-                    // text labels everywhere else — never load-bearing.
-                    Text("ᛉ ᛟ ᚠ ᛏ")
-                        .font(.brand(size: 11))
-                        .tracking(5)
-                        .foregroundStyle(Color.brandAccent.opacity(0.6))
-                        .padding(.top, 9)
-                        .padding(.trailing, 18)
+
+                // Theme toggle on the sign-in surface too, so every
+                // surface offers the manual Paper/Screen choice.
+                HStack {
+                    Spacer()
+                    BrandThemeToggle()
+                    Spacer()
                 }
 
                 Spacer()
@@ -98,14 +85,11 @@ struct SignInView: View {
                 } label: {
                     HStack {
                         Text("G")
-                            .font(.brand(size: 14, weight: .bold))
+                            .brandType(.label, size: 14, weight: .bold)
                             .foregroundStyle(Color.brandText)
                             .frame(width: 28, height: 28)
                             .background(Color.brandSurface2)
-                            .cornerRadius(0)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 0)
-                                    .stroke(Color.brandLine, lineWidth: 1))
+                            .overlay(BrandBorder(radii: .s))
                         Text("Continue with Google")
                     }
                     .frame(maxWidth: .infinity)
@@ -117,7 +101,7 @@ struct SignInView: View {
 
                 if let errorText {
                     Text(errorText)
-                        .font(.brand(size: 12))
+                        .brandType(.small, size: 12)
                         .foregroundStyle(Color.brandSignal)
                         .multilineTextAlignment(.center)
                 }
@@ -129,13 +113,16 @@ struct SignInView: View {
                 .disabled(busy)
 
                 Spacer()
-                Text("Your demixes stay on your Mac. Signing in is optional.")
-                    .font(.brand(size: 11))
+                Text(Brand.voice(
+                    screen: "Your demixes stay on your Mac. Signing in is optional.",
+                    paper: "Your demixes stay on your Mac, and signing in is optional.",
+                    mode: mode))
+                    .brandType(.small, size: 11)
                     .foregroundStyle(Color.brandMuted)
             }
             .padding(40)
         }
-        .tint(.brandAccent)
+        .tint(mode == .paper ? .brandAccentDeep : .brandAccent)
         .frame(minWidth: 440, minHeight: 560)
     }
 }

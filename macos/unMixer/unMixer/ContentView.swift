@@ -34,24 +34,24 @@ struct MetricsSummaryView: View {
                     Text("· input \(secondsString(input))")
                 }
             }
-            .font(.brand(size: 12))
+            .brandType(.data, size: 12)
             .foregroundStyle(Color.brandMuted)
             if let stems = metrics.stems {
                 ForEach(["dialog", "music", "effect", "vocals", "drums", "bass", "guitar", "piano", "other"], id: \.self) { key in
                     if let stem = stems[key] {
                         Text("\(key): RMS \(dbFSString(stem.rms)), peak \(dbFSString(stem.peak))")
-                            .font(.brand(size: 12))
+                            .brandType(.data, size: 12)
                             .foregroundStyle(Color.brandMuted)
                     }
                 }
             }
             if metrics.isDerivedResidual {
                 Text("Residual: derived, not a quality signal")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
             } else if let residual = metrics.residualRms {
                 Text("Residual RMS \(dbFSString(residual))")
-                    .font(.brand(size: 12))
+                    .brandType(.data, size: 12)
                     .foregroundStyle(Color.brandMuted)
             }
         }
@@ -68,14 +68,14 @@ struct AuditionBadgeView: View {
     let durationSeconds: Double
 
     var body: some View {
-        Text("AUDITION \(secondsString(startSeconds))–\(secondsString(startSeconds + durationSeconds))")
-            .font(.brand(size: 11))
-            .fontWeight(.bold)
+        Text("Audition \(secondsString(startSeconds))–\(secondsString(startSeconds + durationSeconds))")
+            .brandType(.micro, size: 11, weight: .bold)
+            .brandCase()
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(Color.brandAccentSoft)
-            .foregroundStyle(Color.brandAccent)
-            .clipShape(Capsule())
+            .foregroundStyle(Color.brandAccentDeep)
+            .overlay(BrandBorder(radii: .s))
             .help("Audition: only this range of the source was demixed, not the full file.")
     }
 }
@@ -215,6 +215,7 @@ struct ContentView: View {
     @EnvironmentObject private var backend: BackendManager
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var persistence: PersistenceController
+    @Environment(\.brandMode) private var mode
     @State private var jobs: [DemixJob] = []
     @State private var models: [ModelInfo] = []
     @State private var selectedModelId = "cdx23-single"
@@ -246,7 +247,7 @@ struct ContentView: View {
             if !doneJobs.isEmpty {
                 HStack {
                     Text("\(doneJobs.count) finished job\(doneJobs.count == 1 ? "" : "s")")
-                        .font(.brand(size: 12))
+                        .brandType(.micro, size: 12)
                         .foregroundStyle(Color.brandMuted)
                     Spacer()
                     // Compare needs 2+ finished jobs; the sheet itself
@@ -297,7 +298,7 @@ struct ContentView: View {
         .alert("Error", isPresented: errorBinding) {
             Button("OK", role: .cancel) { }
         } message: {
-            Text(errorText ?? "Unknown error")
+            Text(errorText ?? "Unknown error. Check the backend, then try again.")
         }
         .sheet(isPresented: $showCompare) {
             CompareView(jobs: comparableJobs) { comparable in
@@ -321,8 +322,7 @@ struct ContentView: View {
         }
         .overlay {
             if isTargeted {
-                RoundedRectangle(cornerRadius: 0)
-                    .stroke(Color.brandAccent, lineWidth: 3)
+                BrandBorder(radii: .b, color: .brandAccent)
                     .padding(8)
             }
         }
@@ -405,7 +405,7 @@ struct ContentView: View {
             }
             if let model = models.first(where: { $0.id == selectedModelId }) {
                 Text(model.description)
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                     .lineLimit(2)
             }
@@ -430,24 +430,24 @@ struct ContentView: View {
                     .brandField()
                     .frame(width: 90)
                     .onChange(of: auditionStartText) { _, _ in auditionErrorText = nil }
-                Text("s").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text("s").brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                 TextField("Duration (s)", text: $auditionDurationText)
                     .brandField()
                     .frame(width: 110)
                     .onChange(of: auditionDurationText) { _, _ in auditionErrorText = nil }
-                Text("s").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text("s").brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                 Text("Blank = full length")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                 Spacer()
             }
             if let auditionErrorText {
                 Text(auditionErrorText)
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandSignal)
             } else {
                 Text("Only this range is demixed — faster than the full file, and labelled AUDITION so it can't be confused with a full demix.")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
             }
         }
@@ -503,12 +503,18 @@ struct ContentView: View {
                 .font(.system(size: 48))
                 .foregroundStyle(Color.brandMuted)
             BrandHeading("Drop a video file here")
-            Text("Audio is extracted and split into dialog / music / effect stems.")
+            Text(Brand.voice(
+                screen: "Audio is extracted and split into dialog / music / effect stems.",
+                paper: "The audio is extracted and split into dialog, music, and effect stems.",
+                mode: mode))
                 .foregroundStyle(Color.brandMuted)
             // Feature 3: batching is just choosing several files —
             // they queue and demix one at a time, in order.
-            Text("Choose several files to queue them: they demix one at a time, in order.")
-                .font(.brand(size: 12))
+            Text(Brand.voice(
+                screen: "Choose several files to queue them: they demix one at a time, in order.",
+                paper: "Choose several files to queue them. They demix one at a time, in order.",
+                mode: mode))
+                .brandType(.body, size: 12)
                 .foregroundStyle(Color.brandMuted)
             Button("Choose File…") { chooseFiles() }
                 .buttonStyle(.brandPrimary)
@@ -525,32 +531,32 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Logs — \(job.filename)")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .fontWeight(.semibold)
                 if let logStatus, !logStatus.isEmpty {
-                    Text("(\(logStatus))").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                    Text("(\(logStatus))").brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                 }
                 Spacer()
                 Button("Hide logs") { logJobID = nil }
                     .buttonStyle(.link)
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
             }
             ScrollView {
                 Text(logLines.isEmpty
                      ? "No log lines yet for this job."
                      : logLines.joined(separator: "\n"))
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                     .padding(6)
             }
             .frame(height: 120)
             .background(Color.brandSurface2)
-            .clipShape(RoundedRectangle(cornerRadius: 0))
+            .clipShape(mode == .paper ? AnyShape(SketchShape(radii: .s, wobble: 0)) : AnyShape(Rectangle()))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .brandPanel()
+        .brandPanel(paperRotation: -0.35)
     }
 
     private func toggleLogs(_ job: DemixJob) {
@@ -777,11 +783,11 @@ struct JobRow: View {
                 }
                 Spacer()
                 if !job.modelName.isEmpty {
-                    Text(job.modelName).font(.brand(size: 11)).foregroundStyle(Color.brandMuted)
+                    Text(job.modelName).brandType(.body, size: 11).foregroundStyle(Color.brandMuted)
                 }
                 // Feature 3: queue position / Running / Done, not just
                 // the raw backend status.
-                Text(job.queueLabel).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text(job.queueLabel).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
             }
             if job.status == "queued" {
                 // Waiting in the batch queue: honest spinner, no
@@ -789,11 +795,11 @@ struct JobRow: View {
                 HStack(spacing: 8) {
                     ProgressView()
                         .scaleEffect(0.7)
-                    Text(job.message).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                    Text(job.message).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                     Spacer()
                     Button("Cancel") { onCancel(job) }
                         .buttonStyle(.link)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                         .help("Cancel this queued job. Running jobs cannot be cancelled — once a job starts demixing it runs to completion.")
                 }
             } else if job.isRunning {
@@ -809,27 +815,27 @@ struct JobRow: View {
                     ProgressView()
                         .scaleEffect(0.7)
                     Text("\(job.message) • \(secondsString(job.elapsedSeconds)) elapsed")
-                        .font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                        .brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                     Spacer()
                     Button(showingLogs ? "Hide logs" : "Logs") { onShowLogs(job) }
                         .buttonStyle(.link)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                 }
             } else if job.isFailed {
-                Text(job.message).font(.brand(size: 12)).foregroundStyle(Color.brandSignal)
+                Text(job.message).brandType(.body, size: 12).foregroundStyle(Color.brandSignal)
             } else if job.isCancelled {
                 // Out of the queue, terminal, never polled again. The
                 // row stays so the cancellation itself is visible.
-                Text(job.message).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text(job.message).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
             } else {
-                Text(job.message).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text(job.message).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
             }
             if job.isDone {
                 HStack {
                     Spacer()
                     Button(showingLogs ? "Hide logs" : "Logs") { onShowLogs(job) }
                         .buttonStyle(.link)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                 }
                 if let metrics = job.metrics {
                     MetricsSummaryView(metrics: metrics)
@@ -837,7 +843,7 @@ struct JobRow: View {
                 ForEach(job.stems) { stem in
                     HStack {
                         Image(systemName: "waveform").foregroundStyle(Color.brandMuted)
-                        Text("\(stem.name).wav").font(.brand(size: 13))
+                        Text("\(stem.name).wav").brandType(.body, size: 13)
                         Spacer()
                         Button("Save…") { onSaveStem(stem, job) }
                             .buttonStyle(.link)
@@ -847,10 +853,10 @@ struct JobRow: View {
                     Spacer()
                     Button("Mix") { onMix(job) }
                         .buttonStyle(.link)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                     Button("Reveal in Finder") { onReveal(job) }
                         .buttonStyle(.link)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                 }
             }
         }
@@ -938,7 +944,7 @@ struct CompareView: View {
                 Button("Done") { dismiss() }
             }
             Text("Metrics describe levels and timing only. There is no ground-truth score — listen to the stems to judge quality; no model is declared a winner here.")
-                .font(.brand(size: 12))
+                .brandType(.body, size: 12)
                 .foregroundStyle(Color.brandMuted)
             if sourceFiles.isEmpty {
                 Text("Need 2+ finished jobs for the same source file before anything can be compared.")
@@ -1018,7 +1024,7 @@ struct CompareView: View {
                     }
                 } else {
                     Text("Select 2 or more jobs above to compare them.")
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                         .foregroundStyle(Color.brandMuted)
                 }
             }
@@ -1031,10 +1037,10 @@ struct CompareView: View {
     private func compareRow(label: String,
                             value: @escaping (ComparableJob) -> String) -> some View {
         HStack(spacing: 16) {
-            Text(label).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+            Text(label).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                 .frame(width: 110, alignment: .leading)
             ForEach(selectedJobs) { job in
-                Text(value(job)).font(.brand(size: 12))
+                Text(value(job)).brandType(.data, size: 12)
                     .frame(width: 170, alignment: .leading)
                     .lineLimit(2)
             }

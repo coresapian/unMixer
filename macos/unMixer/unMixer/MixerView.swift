@@ -471,6 +471,7 @@ private struct PlayerView: NSViewRepresentable {
 // MARK: - Mixer view
 
 struct MixerView: View {
+    @Environment(\.brandMode) private var mode
     @StateObject private var model: MixerModel
 
     private let source: MixSource
@@ -486,7 +487,7 @@ struct MixerView: View {
                 Spacer()
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 40)).foregroundStyle(Color.brandSignal)
-                Text(err).font(.brand(size: 14)).multilineTextAlignment(.center)
+                Text(err).brandType(.body, size: 14).multilineTextAlignment(.center)
                 Spacer()
             } else {
                 // Preview on top, timeline below — Resolve / Final Cut layout.
@@ -534,13 +535,13 @@ struct MixerView: View {
             }
             .buttonStyle(.plain)
             Text(timeString(model.currentTime))
-                .font(.brand(size: 12)).monospacedDigit()
+                .brandType(.data, size: 12).monospacedDigit()
             Text("/ \(timeString(model.duration))")
-                .font(.brand(size: 12)).monospacedDigit()
+                .brandType(.data, size: 12).monospacedDigit()
                 .foregroundStyle(Color.brandMuted)
             Spacer()
             Text(source.baseName)
-                .font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                .brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                 .lineLimit(1).truncationMode(.middle)
         }
     }
@@ -554,7 +555,7 @@ struct MixerView: View {
                 ProgressView().scaleEffect(0.7)
             }
             if let msg = model.exportMessage {
-                Text(msg).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text(msg).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                     .lineLimit(2)
             }
             Spacer()
@@ -619,6 +620,7 @@ private struct TimelineScrollOffsetKey: PreferenceKey {
 }
 
 private struct TimelineView: View {
+    @Environment(\.brandMode) private var mode
     @ObservedObject var model: MixerModel
     @State private var scrubTime: Double?
     /// Zoom as a multiplier on the viewport width: 1 = Fit (the old
@@ -824,13 +826,14 @@ private struct TimelineView: View {
 
     private var zoomBar: some View {
         HStack(spacing: 10) {
-            Text("ZOOM")
-                .font(.brand(size: 12, weight: .semibold))
+            Text("Zoom")
+                .brandType(.label, size: 12, weight: .semibold)
+                .brandCase()
                 .foregroundStyle(Color.brandAccentDeep)
             Button("−") { setZoom(zoomMultiplier / 1.5) }
                 .buttonStyle(.brandSecondary)
             Slider(value: $sliderValue, in: 0...1) { Text("Timeline zoom") }
-                .tint(Color.brandAccent)
+                .tint(mode == .paper ? Color.brandAccentDeep : Color.brandAccent)
                 .frame(minWidth: 120, maxWidth: 260)
                 .onChange(of: sliderValue) { value in
                     setZoom(pow(100, value))
@@ -838,12 +841,12 @@ private struct TimelineView: View {
             Button("+") { setZoom(zoomMultiplier * 1.5) }
                 .buttonStyle(.brandSecondary)
             Text("\(pxPerSecond, specifier: "%.1f") px/s · \(Int(contentWidth)) px · \(Int(zoomMultiplier * 100))%")
-                .font(.brand(size: 12)).monospacedDigit()
+                .brandType(.data, size: 12).monospacedDigit()
                 .foregroundStyle(Color.brandMuted)
             Spacer()
-            Button("FIT") { setZoom(1) }
+            Button("Fit") { setZoom(1) }
                 .buttonStyle(.brandSecondary)
-            Button(follow ? "FOLLOW ON" : "FOLLOW OFF") { follow.toggle() }
+            Button(follow ? "Follow on" : "Follow off") { follow.toggle() }
                 .buttonStyle(.brandSecondary)
         }
         .padding(.horizontal, 12)
@@ -862,7 +865,7 @@ private struct TimelineView: View {
                 let x = max(0, min(CGFloat(t) * pxPerSecond, contentWidth - 48))
                 ZStack(alignment: .topLeading) {
                     Text(timeString(t))
-                        .font(.brand(size: 12)).monospacedDigit()
+                        .brandType(.data, size: 12).monospacedDigit()
                         .foregroundStyle(Color.brandMuted)
                     Rectangle()
                         .fill(Color.brandLine)
@@ -912,7 +915,7 @@ private struct TrackControlButtonStyle: ButtonStyle {
         configuration.label
             .foregroundStyle(active ? activeColor : Color.brandText)
             .background(active ? activeColor.opacity(0.18) : Color.brandSurface)
-            .overlay(Rectangle().stroke(active ? activeColor : Color.brandLine, lineWidth: 1))
+            .overlay(BrandBorder(radii: .s, color: active ? activeColor : Color.brandLine))
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.7 : 1.0)
     }
@@ -962,38 +965,39 @@ private struct TrackHeaderView: View {
                 .help(channel.muted ? "Unmute" : "Mute")
                 Button(action: onSolo) {
                     Text("S")
-                        .font(.brand(size: 12)).fontWeight(.bold)
+                        .brandType(.label, size: 12, weight: .bold)
                         .frame(width: 26, height: 26)
                 }
                 .buttonStyle(TrackControlButtonStyle(
                     active: channel.solo, activeColor: Color.brandAccent))
                 .help(channel.solo ? "Unsolo" : "Solo (silence the other tracks)")
-                Text(channel.title).font(.brand(size: 13, weight: .medium))
+                Text(channel.title).brandType(.body, size: 13, weight: .medium)
+                    .foregroundStyle(Color.brandText)
                     .lineLimit(1).truncationMode(.tail)
                 Spacer()
                 Text("\(Int(channel.level * 100))%")
-                    .font(.brand(size: 12)).monospacedDigit()
+                    .brandType(.data, size: 12).monospacedDigit()
             }
             HStack(spacing: 6) {
-                Text("Vol").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text("Vol").brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                     .frame(width: 26, alignment: .leading)
                 Slider(value: Binding(
                     get: { channel.level },
                     set: { onLevel($0) }), in: 0...1) { Text("\(channel.title) volume") }
                     .labelsHidden()
                 Text("\(Int(channel.level * 100))%")
-                    .font(.brand(size: 12)).monospacedDigit()
+                    .brandType(.data, size: 12).monospacedDigit()
                     .frame(width: 36, alignment: .trailing)
             }
             HStack(spacing: 6) {
-                Text("Pan").font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                Text("Pan").brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                     .frame(width: 26, alignment: .leading)
                 Slider(value: Binding(
                     get: { channel.pan },
                     set: { onPan($0) }), in: -1...1) { Text("\(channel.title) pan") }
                     .labelsHidden()
                 Text(panLabel)
-                    .font(.brand(size: 12)).monospacedDigit()
+                    .brandType(.data, size: 12).monospacedDigit()
                     .frame(width: 36, alignment: .trailing)
             }
         }

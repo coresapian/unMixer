@@ -104,6 +104,12 @@ MODELS = [
         "CPU-only on the Mac, measured 27.6s for a 10s clip — much faster than DBS-TIGER, still slow on long films.",
         ["dialog", "music", "effect"], "dbs-bsrnn"),
     _subprocess_model(
+        "bandit-plus", "BandIt+ (DnR)",
+        "Cinematic dialog/music/effect, 37.0M params. DnR average 11.4 dB in the paper (dialogue 15.7 / music 8.7 / effects 9.8) -- the highest DnR numbers of any model here, on DnR only, not real film audio. "
+        "Checkpoint identification is inferential (Zenodo record 10160698 file dnr-3s-mus64-l1snr-plus.ckpt is never labelled BandIt+ by name) and no weights license is stated: evaluation/local use only. "
+        "CPU-only on the Mac, measured 113s for a 10s clip (includes model load) -- do not use on long films here. On the dialog-free 10s test clip it put essentially everything in effects (dialog/music at 1-LSB level); do not judge the music/effect split without listening.",
+        ["dialog", "music", "effect"], "bandit-plus"),
+    _subprocess_model(
         "htdemucs-ft", "HTDemucs FT (vocals proxy)",
         "Music model (Demucs fine-tuned bag of 4): vocals as proxy-dialog, drums+bass+other summed as music. "
         "Effect stem is silent — Demucs cannot split music from effects, so this is NOT a true dialog/music/effect demix.",
@@ -128,6 +134,12 @@ MODELS = [
         "Effect stem is silent — it cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
         "Weights license not verified — evaluation/local use only. MPS, measured 39.6s for a 10s clip.",
         ["dialog", "music"], "bs-roformer-sw"),
+    _subprocess_model(
+        "scnet", "SCNet (vocals proxy)",
+        "Music model (SCNet, MUSDB 4-stem): vocals as proxy-dialog, drums+bass+other summed as music. "
+        "Effect stem is silent — it cannot split music from effects, so this is NOT a true dialog/music/effect demix. "
+        "Weights license not verified — evaluation/local use only. CPU, measured 4.5s inference for a 10s clip.",
+        ["dialog", "music"], "scnet"),
     _subprocess_model(
         "roformer-viperx", "BS-RoFormer viperx ep_317",
         "Music model: vocals as proxy-dialog, instrumental as music+effect fused. Effect stem is silent.",

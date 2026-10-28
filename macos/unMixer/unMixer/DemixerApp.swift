@@ -15,10 +15,12 @@ struct DemixerApp: App {
     @StateObject private var appState = AppState()
     @StateObject private var auth = AuthManager.shared
     @StateObject private var persistence = PersistenceController.shared
+    @StateObject private var theme = BrandThemeManager()
 
     init() {
-        // Brand: bundle IBM Plex Mono and register it at launch, so the
-        // shipped app never depends on the font being installed.
+        // Brand: bundle IBM Plex Mono, Caveat and Patrick Hand and
+        // register them at launch, so the shipped app never depends
+        // on a face being installed.
         Brand.registerFonts()
         _ = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -31,16 +33,49 @@ struct DemixerApp: App {
 
     var body: some Scene {
         WindowGroup {
+            RootView()
+                .environmentObject(backend)
+                .environmentObject(appState)
+                .environmentObject(auth)
+                .environmentObject(persistence)
+                .environmentObject(theme)
+        }
+    }
+}
+
+/// Window root: resolves the effective brand face (saved theme
+/// choice wins over the system setting; no saved choice follows
+/// the system), forces the matching appearance so the NSColor
+/// dynamic tokens resolve to the same face, and carries the face
+/// through the environment to every view, including the sign-in
+/// surface. There is no print path in this app (no NSPrint /
+/// printOperation anywhere); print-as-Paper therefore does not
+/// apply — stated honestly rather than invented.
+private struct RootView: View {
+    @EnvironmentObject private var backend: BackendManager
+    @EnvironmentObject private var appState: AppState
+    @EnvironmentObject private var auth: AuthManager
+    @EnvironmentObject private var persistence: PersistenceController
+    @EnvironmentObject private var theme: BrandThemeManager
+    @Environment(\.colorScheme) private var systemScheme
+
+    private var mode: BrandMode {
+        Brand.mode(for: systemScheme, override: theme.override)
+    }
+
+    var body: some View {
+        Group {
             if auth.needsOnboarding {
                 // First launch: sign in with Apple/Google, or skip.
                 SignInView()
                     .environmentObject(auth)
             } else {
-                // Brand shell: paper grid / scanline background, brand
-                // tab bar, accent tint for sliders, toggles, progress
-                // and inline link actions. The tab bar replaces the
-                // system TabView chrome; selection state and all four
-                // views are unchanged, only the look.
+                // Brand shell: paper grain / scanline background,
+                // brand tab bar (with the theme toggle), accent tint
+                // for sliders, toggles, progress and inline link
+                // actions. The tab bar replaces the system TabView
+                // chrome; selection state and all four views are
+                // unchanged, only the look.
                 ZStack {
                     BrandBackground().ignoresSafeArea()
                     VStack(spacing: 0) {
@@ -52,11 +87,13 @@ struct DemixerApp: App {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .tint(.brandAccent)
-                .font(.brand(size: 13))
+                .tint(mode == .paper ? .brandAccentDeep : .brandAccent)
+                .brandType(.body, size: 13)
                 .frame(minWidth: 900, minHeight: 620)
             }
         }
+        .environment(\.brandMode, mode)
+        .preferredColorScheme(theme.preferredScheme)
     }
 
     @ViewBuilder
@@ -98,8 +135,11 @@ struct DemixerApp: App {
                     .font(.system(size: 48))
                     .foregroundStyle(Color.brandMuted)
                 BrandHeading("No mix selected")
-                Text("Demix a video, then tap Mix on a finished job, or open one from the Library.")
-                    .font(.brand(size: 13))
+                Text(Brand.voice(
+                    screen: "Demix a video, then tap Mix on a finished job, or open one from the Library.",
+                    paper: "Demix a video, then tap Mix on a finished job, or open one from the Library to continue.",
+                    mode: mode))
+                    .brandType(.body, size: 13)
                     .foregroundStyle(Color.brandMuted)
                     .multilineTextAlignment(.center)
             }
