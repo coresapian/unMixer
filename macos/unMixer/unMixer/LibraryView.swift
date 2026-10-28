@@ -3,6 +3,7 @@ import SwiftUI
 /// The persistent Library: every finished demix, newest first.
 /// Tap "Open in Mixer" to remix; delete removes the record and its files.
 struct LibraryView: View {
+    @Environment(\.brandMode) private var mode
     @EnvironmentObject private var persistence: PersistenceController
     @EnvironmentObject private var appState: AppState
     @State private var pendingDelete: DemixRecord?
@@ -36,7 +37,10 @@ struct LibraryView: View {
                         .font(.system(size: 48))
                         .foregroundStyle(Color.brandMuted)
                     BrandHeading("No demixes yet")
-                    Text("Demix a video and it will be saved here automatically.")
+                    Text(Brand.voice(
+                        screen: "Demix a video and it will be saved here automatically.",
+                        paper: "Demix a video, and it will be saved here automatically.",
+                        mode: mode))
                         .foregroundStyle(Color.brandMuted)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -44,7 +48,7 @@ struct LibraryView: View {
                 if comparableJobs.count >= 2 {
                     HStack {
                         Text("\(persistence.records.count) demix\(persistence.records.count == 1 ? "" : "es")")
-                            .font(.brand(size: 12))
+                            .brandType(.body, size: 12)
                             .foregroundStyle(Color.brandMuted)
                         Spacer()
                         Button("Compare jobs…") { showCompare = true }
@@ -125,7 +129,7 @@ private struct LibraryRow: View {
                     }
                 }
                 Text("\(dateString) · \(durationString)")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                 if let metrics {
                     MetricsSummaryView(metrics: metrics)
@@ -144,7 +148,7 @@ private struct LibraryRow: View {
             } else {
                 // Record synced via CloudKit; the audio lives on another Mac.
                 Text("Files not on this Mac")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                     .help("This record synced from another Mac — its audio files stay where the demix was made.")
             }
@@ -180,6 +184,7 @@ private struct LibraryRow: View {
 // interrupted by a restart shows as Cancelled with its backend
 // message — never as running, and never silently re-queued.
 struct HistoryView: View {
+    @Environment(\.brandMode) private var mode
     @EnvironmentObject private var appState: AppState
     @State private var jobs: [JobStatus] = []
     @State private var models: [ModelInfo] = []
@@ -226,10 +231,10 @@ struct HistoryView: View {
                 .labelsHidden()
                 .frame(width: 220)
                 TextField("Filter by source filename", text: $filenameFilter)
-                    .textFieldStyle(.roundedBorder)
+                    .brandField()
                     .frame(maxWidth: 320)
                 Text("\(filteredJobs.count) of \(jobs.count) jobs")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                 Spacer()
                 Button("Backend health…") { showHealth = true }
@@ -238,8 +243,11 @@ struct HistoryView: View {
             }
             .padding(12)
             Divider()
-            Text("History survives backend restarts: completed jobs reload from jobs.json in the outputs folder, with metrics, model, and audition range intact. A job interrupted by a restart returns as Cancelled — it is never shown as running and never re-run without you resubmitting it.")
-                .font(.brand(size: 12))
+            Text(Brand.voice(
+                screen: "History survives backend restarts: completed jobs reload from jobs.json in the outputs folder, with metrics, model, and audition range intact. A job interrupted by a restart returns as Cancelled — it is never shown as running and never re-run without you resubmitting it.",
+                paper: "History survives backend restarts. Completed jobs reload from jobs.json in the outputs folder, with metrics, model, and audition range intact. A job interrupted by a restart returns as Cancelled. It is never shown as running, and never re-run without you resubmitting it.",
+                mode: mode))
+                .brandType(.body, size: 12)
                 .foregroundStyle(Color.brandMuted)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -252,7 +260,10 @@ struct HistoryView: View {
                 Spacer()
                 VStack(spacing: 8) {
                     BrandHeading("History unavailable")
-                    Text("The backend did not answer the jobs list. Check that the backend is running, then Refresh.")
+                    Text(Brand.voice(
+                    screen: "The backend did not answer the jobs list. Check that the backend is running, then Refresh.",
+                    paper: "The backend did not answer the jobs list. Check that the backend is running, then Refresh to continue.",
+                    mode: mode))
                         .foregroundStyle(Color.brandMuted)
                         .multilineTextAlignment(.center)
                     Button("Refresh") { Task { await refresh() } }
@@ -339,15 +350,15 @@ private struct HistoryRow: View {
                     }
                 }
                 Text("\(job.modelName ?? job.modelId ?? "") · \(statusText)")
-                    .font(.brand(size: 12))
+                    .brandType(.body, size: 12)
                     .foregroundStyle(Color.brandMuted)
                 if isRestartCancelled {
                     Text(job.message)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                         .foregroundStyle(Color.brandAccent)
                 } else if !job.message.isEmpty, job.status != "done" {
                     Text(job.message)
-                        .font(.brand(size: 12))
+                        .brandType(.body, size: 12)
                         .foregroundStyle(Color.brandMuted)
                         .lineLimit(2)
                 }
@@ -417,7 +428,7 @@ struct HealthView: View {
                                 Text("Jobs in registry: \(total)" + (health.queueDepth.map { " · queued: \($0)" } ?? ""))
                             }
                         }
-                        .font(.brand(size: 14))
+                        .brandType(.body, size: 14)
                         Group {
                             BrandLabel("Models")
                             if let models = health.models, !models.isEmpty {
@@ -432,16 +443,16 @@ struct HealthView: View {
                                         }
                                         if model.type == "subprocess" {
                                             Text("run.py: \((model.runnerExists == true) ? "present" : "missing") · venv python: \((model.venvPythonExists == true) ? "present" : "missing")")
-                                                .font(.brand(size: 12))
+                                                .brandType(.body, size: 12)
                                                 .foregroundStyle(Color.brandMuted)
                                         } else if model.type == "cdx23" {
                                             if let missing = model.checkpointsMissing, !missing.isEmpty {
                                                 Text("Missing checkpoints: \(missing.joined(separator: ", "))")
-                                                    .font(.brand(size: 12))
+                                                    .brandType(.body, size: 12)
                                                     .foregroundStyle(Color.brandAccent)
                                             } else {
                                                 Text("Checkpoints present: \((model.checkpointsPresent ?? []).count) file(s)")
-                                                    .font(.brand(size: 12))
+                                                    .brandType(.body, size: 12)
                                                     .foregroundStyle(Color.brandMuted)
                                             }
                                         }
@@ -456,21 +467,21 @@ struct HealthView: View {
                             BrandLabel("CDX23 checkpoints")
                             if let ckpts = health.checkpoints {
                                 if let dir = ckpts.dir {
-                                    Text(dir).font(.brand(size: 12)).foregroundStyle(Color.brandMuted)
+                                    Text(dir).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
                                         .textSelection(.enabled)
                                 }
                                 if let present = ckpts.present, !present.isEmpty {
                                     ForEach(present, id: \.self) { name in
-                                        Text("✓ \(name)").font(.brand(size: 12))
+                                        Text("ᛉ \(name)").brandType(.small, size: 12).foregroundStyle(Color.brandOk)
                                     }
                                 }
                                 if let missing = ckpts.missing, !missing.isEmpty {
                                     Text("Missing: \(missing.joined(separator: ", "))")
-                                        .font(.brand(size: 12))
-                                        .foregroundStyle(Color.brandAccent)
+                                        .brandType(.body, size: 12)
+                                        .foregroundStyle(Color.brandSignal)
                                 } else {
                                     Text("All expected checkpoints present.")
-                                        .font(.brand(size: 12))
+                                        .brandType(.body, size: 12)
                                         .foregroundStyle(Color.brandMuted)
                                 }
                             } else {

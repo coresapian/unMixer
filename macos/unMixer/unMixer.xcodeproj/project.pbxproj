@@ -21,6 +21,9 @@
 		A1B2C3D4E5F60067 /* IBMPlexMono-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */; };
 		A1B2C3D4E5F60068 /* IBMPlexMono-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */; };
 		A1B2C3D4E5F60069 /* IBMPlexMono-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */; };
+		A1B2C3D4E5F6006A /* Caveat-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6006D /* Caveat-SemiBold.ttf */; };
+		A1B2C3D4E5F6006B /* Caveat-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6006E /* Caveat-Bold.ttf */; };
+		A1B2C3D4E5F6006C /* PatrickHand-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6006F /* PatrickHand-Regular.ttf */; };
 		A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */; };
 		A1B2C3D4E5F60073 /* DSWaveformImage in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60071 /* DSWaveformImage */; };
 		A1B2C3D4E5F60074 /* DSWaveformImageViews in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60072 /* DSWaveformImageViews */; };
@@ -45,6 +48,9 @@
 		A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-Medium.ttf; sourceTree = "<group>"; };
 		A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-SemiBold.ttf; sourceTree = "<group>"; };
 		A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = IBMPlexMono-Bold.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F6006D /* Caveat-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Caveat-SemiBold.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F6006E /* Caveat-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Caveat-Bold.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F6006F /* PatrickHand-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = PatrickHand-Regular.ttf; sourceTree = "<group>"; };
 		A1B2C3D4E5F60025 /* unMixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = unMixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -89,6 +95,9 @@
 				A1B2C3D4E5F60063 /* IBMPlexMono-Medium.ttf */,
 				A1B2C3D4E5F60064 /* IBMPlexMono-SemiBold.ttf */,
 				A1B2C3D4E5F60065 /* IBMPlexMono-Bold.ttf */,
+				A1B2C3D4E5F6006D /* Caveat-SemiBold.ttf */,
+				A1B2C3D4E5F6006E /* Caveat-Bold.ttf */,
+				A1B2C3D4E5F6006F /* PatrickHand-Regular.ttf */,
 			);
 			name = Sources;
 			path = unMixer;
@@ -166,6 +175,9 @@
 				A1B2C3D4E5F60067 /* IBMPlexMono-Medium.ttf in Resources */,
 				A1B2C3D4E5F60068 /* IBMPlexMono-SemiBold.ttf in Resources */,
 				A1B2C3D4E5F60069 /* IBMPlexMono-Bold.ttf in Resources */,
+				A1B2C3D4E5F6006A /* Caveat-SemiBold.ttf in Resources */,
+				A1B2C3D4E5F6006B /* Caveat-Bold.ttf in Resources */,
+				A1B2C3D4E5F6006C /* PatrickHand-Regular.ttf in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -270,11 +282,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = F567VF9J9R;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
@@ -291,11 +305,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = F567VF9J9R;
 				INFOPLIST_KEY_CFBundleURLTypes = "<array><dict><key>CFBundleURLName</key><string>oauth</string><key>CFBundleURLSchemes</key><array><string>com.coresapian.unMixer</string></array></dict></array>";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
