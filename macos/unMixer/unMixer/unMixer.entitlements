@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.developer.applesignin</key>
+	<array>
+		<string>Default</string>
+	</array>
+	<key>com.apple.developer.icloud-services</key>
+	<array>
+		<string>CloudKit</string>
+	</array>
+	<key>com.apple.developer.icloud-container-identifiers</key>
+	<array>
+		<string>iCloud.com.coresapian.mvdemixer</string></array>
+	<!-- Outgoing network connections. Nothing in the app phones home today;
+	     kept so a future update check won't need re-entitlement. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- The bundled Python backend serves its API on 127.0.0.1; binding a
+	     local port requires the server entitlement. The child python
+	     inherits this sandbox. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+</dict>
+</plist>
