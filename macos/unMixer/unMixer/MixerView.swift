@@ -258,10 +258,19 @@ final class MixerModel: ObservableObject {
     func loadWaveforms(sampleCount: Int = 8192) {
         let urls = source.stems.map { ($0.key, $0.url) }
         for (key, url) in urls {
-            Task.detached { [weak self] in
-                guard let samples = try? await WaveformAnalyzer()
-                    .samples(fromAudioAt: url, count: sampleCount) else { return }
-                await MainActor.run { self?.waveforms[key] = samples }
+            // The detached task is a pure operation over Sendable
+            // inputs (URL + Int): it never captures self, so there is
+            // no captured-var reference in concurrently-executing
+            // code. It returns the samples, and the mutation of the
+            // @MainActor-isolated `waveforms` happens back in this
+            // model's own isolation, in the surrounding Task.
+            Task { [weak self] in
+                let samples = await Task.detached {
+                    try? await WaveformAnalyzer()
+                        .samples(fromAudioAt: url, count: sampleCount)
+                }.value
+                guard let self, let samples else { return }
+                self.waveforms[key] = samples
             }
         }
     }
