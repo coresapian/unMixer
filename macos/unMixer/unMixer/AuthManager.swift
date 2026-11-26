@@ -55,7 +55,6 @@ final class AuthManager: ObservableObject {
     /// taps "Continue without signing in".
     @Published private(set) var didCompleteOnboarding: Bool
 
-    var isSignedIn: Bool { session != nil }
     var needsOnboarding: Bool { !didCompleteOnboarding }
 
     private let onboardingKey = "unMixer.didCompleteOnboarding"

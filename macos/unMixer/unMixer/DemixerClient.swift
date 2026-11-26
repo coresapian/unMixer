@@ -86,11 +86,6 @@ struct JobStatus: Decodable {
     let stems: [StemInfo]
 
     var isAuditionJob: Bool { isAudition == true }
-    /// End of the audition range in source seconds, for the badge label.
-    var auditionEnd: Double? {
-        guard let start = startSeconds, let dur = durationSeconds else { return nil }
-        return start + dur
-    }
 }
 
 // MARK: - Feature 4: persistent history + health

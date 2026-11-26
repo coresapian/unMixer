@@ -61,8 +61,6 @@ enum Brand {
     static let accentDeep = dynamic(light: 0x7B2E05, dark: 0xFFB45F)
     /// Soft wash for badges and notice fills.
     static let accentSoft = dynamic(light: 0xEDC79A, dark: 0x2B1508)
-    /// Focus rings and peak highlights.
-    static let focus = dynamic(light: 0x9B3B05, dark: 0xFFD09A)
     /// Ready / success.
     static let ok = dynamic(light: 0x6F4B12, dark: 0xFFC47C)
     /// Errors, destructive actions, warnings. Signal only, never decoration.
@@ -334,7 +332,6 @@ extension Color {
     static let brandAccent = Color(nsColor: Brand.accent)
     static let brandAccentDeep = Color(nsColor: Brand.accentDeep)
     static let brandAccentSoft = Color(nsColor: Brand.accentSoft)
-    static let brandFocus = Color(nsColor: Brand.focus)
     static let brandOk = Color(nsColor: Brand.ok)
     static let brandSignal = Color(nsColor: Brand.signal)
     static let brandOnAccent = Color(nsColor: Brand.onAccent)

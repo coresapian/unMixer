@@ -788,10 +788,10 @@ private struct TimelineView: View {
                         .onPreferenceChange(TimelineScrollOffsetKey.self) {
                             scrollOffset = -$0
                         }
-                        .onChange(of: model.currentTime) { _ in
+                        .onChange(of: model.currentTime) {
                             followPlayhead(proxy: proxy)
                         }
-                        .onChange(of: follow) { _ in
+                        .onChange(of: follow) {
                             if follow { followPlayhead(proxy: proxy, force: true) }
                         }
                     }
@@ -799,8 +799,8 @@ private struct TimelineView: View {
                 .onAppear {
                     viewportWidth = max(100, geo.size.width - headerWidth)
                 }
-                .onChange(of: geo.size.width) {
-                    viewportWidth = max(100, $0 - headerWidth)
+                .onChange(of: geo.size.width) { _, newWidth in
+                    viewportWidth = max(100, newWidth - headerWidth)
                 }
             }
             .frame(height: timelineTotalHeight(trackCount: model.channels.count))
@@ -835,7 +835,7 @@ private struct TimelineView: View {
             Slider(value: $sliderValue, in: 0...1) { Text("Timeline zoom") }
                 .tint(mode == .paper ? Color.brandAccentDeep : Color.brandAccent)
                 .frame(minWidth: 120, maxWidth: 260)
-                .onChange(of: sliderValue) { value in
+                .onChange(of: sliderValue) { _, value in
                     setZoom(pow(100, value))
                 }
             Button("+") { setZoom(zoomMultiplier * 1.5) }

@@ -27,6 +27,7 @@
 		A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002B /* unMixer.xcdatamodeld */; };
 		A1B2C3D4E5F60073 /* DSWaveformImage in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60071 /* DSWaveformImage */; };
 		A1B2C3D4E5F60074 /* DSWaveformImageViews in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D4E5F60072 /* DSWaveformImageViews */; };
+		A1B2C3D4E5F60084 /* UnMixerCharacterizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60081 /* UnMixerCharacterizationTests.swift */; };
 		A1B2C3D4E5F6003C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6002D /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -51,6 +52,8 @@
 		A1B2C3D4E5F6006D /* Caveat-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Caveat-SemiBold.ttf; sourceTree = "<group>"; };
 		A1B2C3D4E5F6006E /* Caveat-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Caveat-Bold.ttf; sourceTree = "<group>"; };
 		A1B2C3D4E5F6006F /* PatrickHand-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = PatrickHand-Regular.ttf; sourceTree = "<group>"; };
+		A1B2C3D4E5F60081 /* UnMixerCharacterizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnMixerCharacterizationTests.swift; sourceTree = "<group>"; };
+		A1B2C3D4E5F60080 /* unMixerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = unMixerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1B2C3D4E5F60025 /* unMixer.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = unMixer.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -64,6 +67,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1B2C3D4E5F60086 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -71,6 +81,7 @@
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F60003 /* Sources */,
+				A1B2C3D4E5F60083 /* unMixerTests */,
 				A1B2C3D4E5F60004 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -107,11 +118,38 @@
 			isa = PBXGroup;
 			children = (
 				A1B2C3D4E5F60025 /* unMixer.app */,
+				A1B2C3D4E5F60080 /* unMixerTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
+		A1B2C3D4E5F60083 /* unMixerTests */ = {
+			isa = PBXGroup;
+			children = (
+				A1B2C3D4E5F60081 /* UnMixerCharacterizationTests.swift */,
+			);
+			path = unMixerTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
+
+/* Begin PBXContainerItemProxy section */
+		A1B2C3D4E5F6008C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1B2C3D4E5F60001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1B2C3D4E5F60010;
+			remoteInfo = unMixer;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A1B2C3D4E5F6008D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1B2C3D4E5F60010 /* unMixer */;
+			targetProxy = A1B2C3D4E5F6008C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXNativeTarget section */
 		A1B2C3D4E5F60010 /* unMixer */ = {
@@ -135,6 +173,24 @@
 			productName = unMixer;
 			productReference = A1B2C3D4E5F60025 /* unMixer.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A1B2C3D4E5F60088 /* unMixerTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1B2C3D4E5F6008B /* Build configuration list for PBXNativeTarget "unMixerTests" */;
+			buildPhases = (
+				A1B2C3D4E5F60085 /* Sources */,
+				A1B2C3D4E5F60086 /* Frameworks */,
+				A1B2C3D4E5F60087 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1B2C3D4E5F6008D /* PBXTargetDependency */,
+			);
+			name = unMixerTests;
+			productName = unMixerTests;
+			productReference = A1B2C3D4E5F60080 /* unMixerTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -161,6 +217,7 @@
 			);
 			targets = (
 				A1B2C3D4E5F60010 /* unMixer */,
+				A1B2C3D4E5F60088 /* unMixerTests */,
 			);
 		};
 /* End PBXProject section */
@@ -178,6 +235,13 @@
 				A1B2C3D4E5F6006A /* Caveat-SemiBold.ttf in Resources */,
 				A1B2C3D4E5F6006B /* Caveat-Bold.ttf in Resources */,
 				A1B2C3D4E5F6006C /* PatrickHand-Regular.ttf in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1B2C3D4E5F60087 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,6 +280,14 @@
 				A1B2C3D4E5F6003A /* LibraryView.swift in Sources */,
 				A1B2C3D4E5F6003B /* unMixer.xcdatamodeld in Sources */,
 				A1B2C3D4E5F60061 /* Brand.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1B2C3D4E5F60085 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1B2C3D4E5F60084 /* UnMixerCharacterizationTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -281,11 +353,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ENABLE_TESTABILITY = YES;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 2;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = F567VF9J9R;
@@ -309,6 +383,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = unMixer;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				CODE_SIGN_ENTITLEMENTS = unMixer/unMixer.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = F567VF9J9R;
@@ -320,6 +395,38 @@
 				SDKROOT = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A1B2C3D4E5F60089 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = F567VF9J9R;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.unMixerTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/unMixer.app/Contents/MacOS/unMixer";
+			};
+			name = Debug;
+		};
+		A1B2C3D4E5F6008A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = F567VF9J9R;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.coresapian.unMixerTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/unMixer.app/Contents/MacOS/unMixer";
 			};
 			name = Release;
 		};
@@ -340,6 +447,15 @@
 			buildConfigurations = (
 				A1B2C3D4E5F60053 /* Debug */,
 				A1B2C3D4E5F60054 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1B2C3D4E5F6008B /* Build configuration list for PBXNativeTarget "unMixerTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1B2C3D4E5F60089 /* Debug */,
+				A1B2C3D4E5F6008A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
