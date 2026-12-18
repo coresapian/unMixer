@@ -49,8 +49,9 @@ Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/
 - Failure handling: corrupt files / missing audio streams / missing ffmpeg
   produce a readable error in the UI (not a traceback), and the failed upload's
   output dir is deleted.
-- Test artifacts left in the repo: `test_mix.wav`, `test_video.mp4`, `results/`,
-  `outputs/` — delete if you want a clean tree.
+- Test artifacts live under `tests/fixtures/` (`test_mix.wav`,
+  `test_video.mp4`); `results/` and `outputs/` are working dirs —
+  delete if you want a clean tree.
 
 ## REST API backend (2026-10-17)
 
