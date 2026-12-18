@@ -7,13 +7,16 @@ import Foundation
 /// Google OAuth client ID.
 /// : Google Cloud Console → APIs & Services → Credentials → Create
 /// Credentials → OAuth client ID → application type "iOS" (Google's type for
-/// Apple platforms). Add "com.coresapian.mvdemixer:/oauth2redirect" as an
+/// Apple platforms). Add "com.coresapian.unMixer:/oauth2redirect" as an
 /// authorized redirect URI, then paste the client ID here.
 let GOOGLE_CLIENT_ID = "180766485188-jl6v70rgfihp23nnjiqmnvt3j4fu21kr.apps.googleusercontent.com"
 
 /// Must match the CFBundleURLTypes entry wired via INFOPLIST_KEY_CFBundleURLTypes.
-let GOOGLE_REDIRECT_URI = "com.coresapian.mvdemixer:/oauth2redirect"
-private let GOOGLE_CALLBACK_SCHEME = "com.coresapian.mvdemixer"
+/// NOTE: the authorized redirect URI in Google Cloud Console must also be
+/// updated to "com.coresapian.unMixer:/oauth2redirect" — sign-in keeps
+/// failing until the console entry matches this scheme.
+let GOOGLE_REDIRECT_URI = "com.coresapian.unMixer:/oauth2redirect"
+private let GOOGLE_CALLBACK_SCHEME = "com.coresapian.unMixer"
 
 // MARK: - Session
 
