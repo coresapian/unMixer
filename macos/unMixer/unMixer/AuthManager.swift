@@ -1,6 +1,7 @@
 import AuthenticationServices
 import CryptoKit
 import Foundation
+import Security
 
 // MARK: - Configuration (: fill these in)
 
@@ -25,6 +26,7 @@ struct AuthSession: Codable {
     var email: String?
     var displayName: String?
     var idToken: String?   // Apple's identityToken / Google's id_token
+    var expiresAt: Double? // Google id_token exp (unix seconds); nil for Apple
 }
 
 enum AuthError: LocalizedError {
@@ -88,8 +90,17 @@ final class AuthManager: ObservableObject {
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data else { return nil }
-        return try? JSONDecoder().decode(AuthSession.self, from: data)
+              let data = item as? Data,
+              let session = try? JSONDecoder().decode(AuthSession.self, from: data) else { return nil }
+        // Stored sessions are re-validated on restore: an expired Google
+        // session is not restored as signed-in (the user signs in again).
+        // The signature was verified at sign-in; only the expiry can have
+        // changed since, so the expiry check is the part that matters here.
+        if let exp = session.expiresAt, exp <= Date().timeIntervalSince1970 {
+            clearKeychain()
+            return nil
+        }
+        return session
     }
 
     private func saveSession(_ s: AuthSession) {
@@ -224,12 +235,13 @@ final class AuthManager: ObservableObject {
         }
 
         let idToken = try await exchangeCodeForIDToken(code: code, verifier: verifier)
-        let claims = try Self.validateIDToken(idToken)
+        let claims = try await Self.validateIDToken(idToken)
         let session: AuthSession = {
             var s = AuthSession(provider: "google", userID: claims.sub)
             s.email = claims.email
             s.displayName = claims.name
             s.idToken = idToken
+            s.expiresAt = claims.exp
             return s
         }()
         // Back on the main thread: the caller is a SwiftUI Task (main actor),
@@ -264,14 +276,22 @@ final class AuthManager: ObservableObject {
         var sub: String
         var email: String?
         var name: String?
+        var exp: Double
     }
 
-    /// Minimal ID-token validation: signature is Google's (fetched over TLS
-    /// from googleapis.com); we check aud/iss/exp so a token minted for
-    /// another app can't be replayed here.
-    private static func validateIDToken(_ token: String) throws -> GoogleClaims {
+    /// ID-token validation: claims (aud/iss/exp/sub) AND the RS256
+    /// signature, verified against Google's JWKS via the signing key's
+    /// x5c certificate. A token with valid claims but a bad signature is
+    /// rejected; verification failure is fail-closed (no fallback to
+    /// claims-only validation).
+    private static func validateIDToken(_ token: String) async throws -> GoogleClaims {
         let parts = token.split(separator: ".")
         guard parts.count == 3,
+              let headerData = Data(base64URLEncoded: String(parts[0])),
+              let header = try? JSONSerialization.jsonObject(with: headerData) as? [String: Any],
+              let alg = header["alg"] as? String, alg == "RS256",
+              let kid = header["kid"] as? String,
+              let signature = Data(base64URLEncoded: String(parts[2])),
               let payloadData = Data(base64URLEncoded: String(parts[1])),
               let json = try? JSONSerialization.jsonObject(with: payloadData) as? [String: Any],
               let sub = json["sub"] as? String, !sub.isEmpty,
@@ -282,9 +302,52 @@ final class AuthManager: ObservableObject {
               exp > Date().timeIntervalSince1970 else {
             throw AuthError.failed("Google ID token failed validation.")
         }
+        let headerPayload = "\(parts[0]).\(parts[1])"
+        guard try await verifyIDTokenSignature(headerPayload: headerPayload,
+                                               signature: signature, kid: kid) else {
+            throw AuthError.failed("Google ID token signature verification failed.")
+        }
         return GoogleClaims(sub: sub,
                             email: json["email"] as? String,
-                            name: json["name"] as? String)
+                            name: json["name"] as? String,
+                            exp: exp)
+    }
+
+    /// Google's signing keys, cached for an hour so sign-in does not
+    /// fetch them on every attempt.
+    private static var cachedJWKS: (fetchedAt: Date, keys: [[String: Any]])?
+    private static let jwksURL = URL(string: "https://www.googleapis.com/oauth2/v3/certs")!
+
+    private static func googleJWKS() async throws -> [[String: Any]] {
+        if let cached = cachedJWKS, Date().timeIntervalSince(cached.fetchedAt) < 3600 {
+            return cached.keys
+        }
+        let (data, response) = try await URLSession.shared.data(from: jwksURL)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let keys = json["keys"] as? [[String: Any]] else {
+            throw AuthError.failed("Could not fetch Google's signing keys.")
+        }
+        cachedJWKS = (Date(), keys)
+        return keys
+    }
+
+    /// Verifies an RS256 signature against the JWKS key whose `kid`
+    /// matches the token header, using that key's x5c certificate (no
+    /// DER construction needed). Returns false on any mismatch.
+    private static func verifyIDTokenSignature(headerPayload: String,
+                                               signature: Data,
+                                               kid: String) async throws -> Bool {
+        let keys = try await googleJWKS()
+        guard let entry = keys.first(where: { ($0["kid"] as? String) == kid }),
+              let x5c = entry["x5c"] as? [String], let certB64 = x5c.first,
+              let certData = Data(base64Encoded: certB64),
+              let cert = SecCertificateCreateWithData(nil, certData as CFData),
+              let pubKey = SecCertificateCopyKey(cert) else { return false }
+        var error: Unmanaged<CFError>?
+        return SecKeyVerifySignature(pubKey, .rsaSignatureMessagePKCS1v15SHA256,
+                                     Data(headerPayload.utf8) as CFData,
+                                     signature as CFData, &error)
     }
 
     // MARK: - PKCE helpers
