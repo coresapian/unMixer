@@ -6,3 +6,6 @@ results/
 *.pyc
 macos/build/
 macos/package/bin/
+.env
+*.key
+*.pem
