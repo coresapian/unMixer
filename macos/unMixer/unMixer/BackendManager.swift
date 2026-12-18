@@ -35,6 +35,12 @@ final class BackendManager: ObservableObject {
     }()
     static let apiBase = URL(string: "http://127.0.0.1:7861")!
 
+    /// Per-launch token for the localhost API (F-3/F-8). Generated once
+    /// per app launch; passed to the backend child via UNMIXER_LOCAL_TOKEN
+    /// and sent as `Authorization: Bearer` on every API request. A server
+    /// that does not present this token is never adopted or trusted.
+    static let localToken: String = UUID().uuidString
+
     @Published private(set) var state: BackendState = .starting
     @Published private(set) var statusMessage = "Starting local demix backend…"
 
@@ -101,14 +107,25 @@ final class BackendManager: ObservableObject {
         }
     }
 
-    /// Adopts a backend that's already answering (orphaned by an earlier app
-    /// crash, or started by hand) instead of spawning a competing server
-    /// that would die on the busy port.
+    /// Adopts a backend that's already answering with this launch's
+    /// token (e.g. an earlier startOrAdopt in the same launch) instead of
+    /// spawning a competing server that would die on the busy port. A
+    /// server that answers without the token — a foreign backend, or an
+    /// orphan from an earlier app run (per-launch tokens never match
+    /// across launches) — is never adopted: the conflict is reported
+    /// instead of trusting it with the user's media.
     private func startOrAdopt() async {
         if await isHealthy() {
             await MainActor.run {
                 self.state = .ready
                 self.statusMessage = "Backend ready on 127.0.0.1:7861 (already running)"
+            }
+            return
+        }
+        if await portAnswersHTTP() {
+            await MainActor.run {
+                self.startRequested = false
+                self.state = .failed("Another server is already listening on 127.0.0.1:7861 but did not present this app's token — it may be a backend orphaned by an earlier run. Stop it first (lsof -ti:7861 | xargs kill), then retry.")
             }
             return
         }
@@ -124,6 +141,7 @@ final class BackendManager: ObservableObject {
         // Job outputs live in Application Support (see AppPaths) — never
         // inside the app bundle (read-only once signed) or the checkout.
         env["UNMIXER_OUTPUTS"] = AppPaths.outputsRoot.path
+        env["UNMIXER_LOCAL_TOKEN"] = Self.localToken
         proc.environment = env
         // Never attach an unread Pipe: uvicorn logs every request and a
         // filled 64KB pipe buffer would block the child forever.
@@ -142,14 +160,31 @@ final class BackendManager: ObservableObject {
         await waitForHealthy(proc: proc)
     }
 
+    /// Health probe that only trusts a server presenting this launch's
+    /// token. A 200 without the token is not an adoption candidate.
     private func isHealthy() async -> Bool {
         let url = Self.apiBase.appendingPathComponent("api/health")
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(Self.localToken)", forHTTPHeaderField: "Authorization")
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   json["ok"] as? Bool == true else { return false }
             return true
+        } catch {
+            return false
+        }
+    }
+
+    /// True when anything answers HTTP on the API port at all (any
+    /// status, including 401) — used to tell "a server is already
+    /// listening" apart from "nothing is there".
+    private func portAnswersHTTP() async -> Bool {
+        let url = Self.apiBase.appendingPathComponent("api/health")
+        do {
+            let (_, response) = try await URLSession.shared.data(from: url)
+            return response is HTTPURLResponse
         } catch {
             return false
         }
