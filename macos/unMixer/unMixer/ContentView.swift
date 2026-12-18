@@ -686,7 +686,7 @@ struct ContentView: View {
                 job.progress = st.progress
                 job.message = st.message
                 job.stems = st.stems
-                job.jobDir = st.jobDir
+                job.jobDir = st.jobDirURL?.path ?? ""
                 job.metrics = st.metrics
                 // Feature 3: queue position, stage, elapsed.
                 job.queuePosition = st.queuePosition
@@ -702,10 +702,11 @@ struct ContentView: View {
                 if st.status == "error" { job.isFailed = true }
                 // A finished job joins the persistent Library exactly once.
                 if st.status == "done", wasActive,
-                   !recordedJobIDs.contains(job.id) {
+                   !recordedJobIDs.contains(job.id),
+                   let jobDirURL = st.jobDirURL {
                     recordedJobIDs.insert(job.id)
                     persistence.addRecord(videoName: job.filename,
-                                          jobDir: URL(fileURLWithPath: st.jobDir),
+                                          jobDir: jobDirURL,
                                           duration: st.duration)
                 }
             } catch {

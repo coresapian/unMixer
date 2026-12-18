@@ -601,7 +601,10 @@ def _job_view(job_id, job):
         "filename": job["filename"],
         "model_id": job.get("model_id", model_registry.DEFAULT_MODEL_ID),
         "model_name": model["name"] if model else job.get("model_id", ""),
-        "job_dir": job["job_dir"],
+        # F-6: the job dir name only — the client joins it onto its own
+        # outputs root (see JobStatus.jobDirURL). The absolute server
+        # path is never sent over the API.
+        "job_dir_name": os.path.basename(job["job_dir"]),
         "status": job["status"],          # queued|extracting|trimming|demixing|writing|done|error|cancelled
         "stage": job.get("stage", job["status"]),
         "progress": job["progress"],      # stage completion only (see module docstring), 0.0 - 1.0
@@ -922,12 +925,14 @@ def _run_job(job_id, job):
 def _disk_info(path):
     """free/total bytes for the volume holding `path`, or Nones when
     the volume cannot be stat'ed. Measured, never invented."""
+    # F-6: no absolute path in the response — the caller asked for
+    # free/total bytes, not where the volume lives.
     try:
         usage = shutil.disk_usage(path)
-        return {"path": path, "free_bytes": usage.free,
+        return {"free_bytes": usage.free,
                 "total_bytes": usage.total, "used_bytes": usage.used}
     except Exception:
-        return {"path": path, "free_bytes": None,
+        return {"free_bytes": None,
                 "total_bytes": None, "used_bytes": None}
 
 
@@ -976,13 +981,11 @@ def health():
         "ok": True,
         # Feature 4, all measured at request time:
         "uptime_seconds": time.time() - _START_TIME,
-        "outputs_root": OUTPUTS_ROOT,
         "disk_free_bytes": outputs_disk["free_bytes"],
         "disk_free_bytes_system": system_disk["free_bytes"],
         "disk": {"outputs": outputs_disk, "system": system_disk},
         "models": models_health,
         "checkpoints": {
-            "dir": ckpt_dir,
             "present": present,
             "missing": [n for n in _EXPECTED_CHECKPOINTS
                         if n not in present],
