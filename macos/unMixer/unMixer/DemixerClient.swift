@@ -188,11 +188,19 @@ final class DemixerClient {
 
     private init() {}
 
+    /// Request for an API call, carrying this launch's bearer token
+    /// (F-3/F-8). Every call goes through here so no endpoint is missed.
+    private func authorizedRequest(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(BackendManager.localToken)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     /// Lists the models the backend can run, with availability.
     /// Returns nil on any failure so the UI can fall back to the CDX23 list.
     func models() async -> [ModelInfo]? {
         let url = base.appendingPathComponent("api/models")
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        guard let (data, response) = try? await URLSession.shared.data(for: authorizedRequest(for: url)),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let decoded = try? decoder.decode(ModelsResponse.self, from: data) else {
             return nil
@@ -229,6 +237,7 @@ final class DemixerClient {
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.setValue("Bearer \(BackendManager.localToken)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)",
                          forHTTPHeaderField: "Content-Type")
 
@@ -286,7 +295,7 @@ final class DemixerClient {
 
     func status(jobID: String) async throws -> JobStatus {
         let url = base.appendingPathComponent("api/jobs/\(jobID)")
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await URLSession.shared.data(for: authorizedRequest(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw DemixerClientError.httpError(
                 (response as? HTTPURLResponse)?.statusCode ?? -1, "Status check failed")
@@ -308,6 +317,7 @@ final class DemixerClient {
         let url = base.appendingPathComponent("api/jobs/\(jobID)/cancel")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.setValue("Bearer \(BackendManager.localToken)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw DemixerClientError.httpError(-1, "Cancel failed")
@@ -332,7 +342,7 @@ final class DemixerClient {
             components.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
             url = components.url ?? url
         }
-        let (data, response) = try await URLSession.shared.data(from: url)
+        let (data, response) = try await URLSession.shared.data(for: authorizedRequest(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw DemixerClientError.httpError(
                 (response as? HTTPURLResponse)?.statusCode ?? -1, "Log check failed")
@@ -352,7 +362,7 @@ final class DemixerClient {
     /// History view can show its fallback state instead of crashing.
     func allJobs() async -> [JobStatus]? {
         let url = base.appendingPathComponent("api/jobs")
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        guard let (data, response) = try? await URLSession.shared.data(for: authorizedRequest(for: url)),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let decoded = try? decoder.decode(JobsResponse.self, from: data) else {
             return nil
@@ -366,7 +376,7 @@ final class DemixerClient {
     /// invented numbers. Decodes old backends too (only `ok` set).
     func health() async -> HealthResponse? {
         let url = base.appendingPathComponent("api/health")
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
+        guard let (data, response) = try? await URLSession.shared.data(for: authorizedRequest(for: url)),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let decoded = try? decoder.decode(HealthResponse.self, from: data) else {
             return nil
@@ -379,7 +389,7 @@ final class DemixerClient {
         guard let url = URL(string: base.absoluteString + stem.url) else {
             throw DemixerClientError.httpError(-1, "Bad stem URL")
         }
-        let (tmpURL, response) = try await URLSession.shared.download(from: url)
+        let (tmpURL, response) = try await URLSession.shared.download(for: authorizedRequest(for: url))
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw DemixerClientError.httpError(
                 (response as? HTTPURLResponse)?.statusCode ?? -1, "Stem download failed")

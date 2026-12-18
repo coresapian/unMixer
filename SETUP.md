@@ -61,6 +61,11 @@ Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/
 ```
 
 - `GET /api/health` → `{"ok": true}`
+- The API requires a per-launch bearer token when `UNMIXER_LOCAL_TOKEN`
+  is set (the macOS app generates one per launch; `start-api.sh`
+  generates one for hand-started backends): send
+  `Authorization: Bearer <token>` on every request. Without the token
+  the API answers 401; cross-origin browser requests are rejected 403.
 - `POST /api/jobs` (multipart field `file`) → `{"job_id": ...}`
 - `GET /api/jobs/{id}` → status / progress / stem URLs
 - `GET /api/jobs/{id}/stems/{dialog|music|effect}.wav` → wav download
