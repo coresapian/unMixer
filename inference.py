@@ -13,12 +13,49 @@ import numpy as np
 import torch
 import os
 import argparse
+import hashlib
 import soundfile as sf
 
 from demucs.states import load_model
 from demucs.apply import apply_model
 from time import time
 import librosa
+
+
+# SHA-256 pins for the official v1.0.0 CDX23 checkpoints, verified 2026-12-04
+# against the GitHub release assets (each 53,916,935 bytes). The checkpoints
+# are loaded with torch.load (full pickle deserialization), so a tampered file
+# is remote code execution — a file whose hash does not match is never loaded.
+EXPECTED_CHECKPOINT_SHA256 = {
+    '97d170e1-a778de4a.th': 'a778de4a72b90482a578bfb6ea6bf41462785d9136c11802c67a864a40f29434',
+    '97d170e1-dbb4db15.th': 'dbb4db154df7e45a5cb72d1659c48937e757f6d6b0eef8ca4199e6e38f8d8f37',
+    '97d170e1-e41a5468.th': 'e41a54684d3cd6794ee2bb59183ffeb11a9a3d42db873a6a08a9829ac3ef4cfe',
+}
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_checkpoint(path):
+    """Fail closed unless the checkpoint matches its pinned SHA-256."""
+    name = os.path.basename(path)
+    expected = EXPECTED_CHECKPOINT_SHA256.get(name)
+    if expected is None:
+        raise RuntimeError(
+            'No pinned SHA-256 for checkpoint {}; refusing to load. '
+            'Add its hash to EXPECTED_CHECKPOINT_SHA256.'.format(name))
+    actual = _sha256_file(path)
+    if actual != expected:
+        raise RuntimeError(
+            'Checkpoint {} failed SHA-256 verification '
+            '(expected {}, got {}); refusing to load. '
+            'Delete the file and re-run to re-download it from the release.'.format(
+                name, expected, actual))
 
 
 class Demucs4_SeparationModel:
@@ -65,6 +102,7 @@ class Demucs4_SeparationModel:
             if not os.path.isfile(model_path):
                 remote_url = 'https://github.com/ZFTurbo/MVSEP-CDX23-Cinematic-Sound-Demixing/releases/download/v.1.0.0/' + model_name
                 torch.hub.download_url_to_file(remote_url, model_path)
+            _verify_checkpoint(model_path)
             model = load_model(model_path)
             model.to(device)
             self.models.append(model)
