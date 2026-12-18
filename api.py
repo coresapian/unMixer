@@ -302,6 +302,22 @@ _jobs = {}
 _jobs_lock = threading.Lock()
 _MAX_JOBS = 200  # bound the in-memory registry; job dirs on disk are kept
 
+# F-4: upload/retention bounds (all overridable via env). The 4 GiB cap
+# covers the 3h duration cap's worst case (3h lossless stereo is ~1.9 GiB)
+# with headroom for video containers; the 1 GiB reserve keeps the disk
+# from filling mid-job (a job's footprint is ~2-4x the upload: upload +
+# extracted wav + stems).
+_MAX_UPLOAD_BYTES = int(os.environ.get(
+    "UNMIXER_MAX_UPLOAD_BYTES", str(4 * 1024 * 1024 * 1024)))
+_MAX_QUEUE = int(os.environ.get("UNMIXER_MAX_QUEUE", "50"))
+_JOB_RETENTION_DAYS = int(os.environ.get("UNMIXER_JOB_RETENTION_DAYS", "7"))
+_MIN_FREE_BYTES = int(os.environ.get(
+    "UNMIXER_MIN_FREE_BYTES", str(1024 * 1024 * 1024)))
+
+
+class _UploadTooLarge(Exception):
+    """Raised inside the upload loop when the streamed cap is passed."""
+
 # Feature 3: the serial batch queue. _queue holds ids of jobs that are
 # still waiting (in submission order); the worker pops the head and
 # runs it to completion before taking the next. A job is removed from
@@ -677,6 +693,29 @@ def _ensure_worker():
     threading.Thread(target=_worker_loop, daemon=True).start()
 
 
+def _prune_old_jobs():
+    """Delete done-job dirs older than _JOB_RETENTION_DAYS and drop them
+    from the registry + history. Runs at startup and after each job
+    finishes; never touches queued/running jobs. Only registry-tracked
+    dirs are pruned — orphaned dirs (e.g. from a crash before the
+    registry was persisted) are left alone, since OUTPUTS_ROOT is shared
+    with the Gradio GUI and a sweep could delete files that aren't ours."""
+    cutoff = time.time() - _JOB_RETENTION_DAYS * 86400
+    with _jobs_lock:
+        stale = [jid for jid, job in _jobs.items()
+                 if job.get("status") == "done"
+                 and (job.get("completed_at")
+                      or job.get("created_at") or 0) < cutoff]
+        for jid in stale:
+            job = _jobs.pop(jid, None)
+            if job:
+                shutil.rmtree(job.get("job_dir", ""), ignore_errors=True)
+        if stale:
+            _write_history_file_locked()
+            print(f"[api] pruned {len(stale)} job(s) older than "
+                  f"{_JOB_RETENTION_DAYS} days", flush=True)
+
+
 def _run_job(job_id, job):
     t_start = time.time()
     job_dir = job["job_dir"]
@@ -874,6 +913,7 @@ def _run_job(job_id, job):
             _write_history_file_locked()
         _log(job, f"[done] {job['message']}")
         print(f"[api] job {job_id} done in {elapsed:.1f}s", flush=True)
+        _prune_old_jobs()
     except Exception as e:
         print(f"[api] job {job_id} ERROR:\n{traceback.format_exc()}", flush=True)
         _fail(job_id, job, f"Demixing failed: {e}")
@@ -957,6 +997,7 @@ def health():
 # very first request; the worker thread itself only starts on the first
 # new job (see _ensure_worker), and restored jobs are never queued.
 _load_persisted_jobs()
+_prune_old_jobs()
 
 
 @api.get("/api/jobs")
@@ -978,7 +1019,7 @@ def list_models():
 
 
 @api.post("/api/jobs")
-async def create_job(file: UploadFile = File(...), model: str = model_registry.DEFAULT_MODEL_ID,
+async def create_job(request: Request, file: UploadFile = File(...), model: str = model_registry.DEFAULT_MODEL_ID,
                      start_seconds: str | None = None, duration_seconds: str | None = None):
     """Create a demix job. Audition params are optional query params,
     matching the existing `model` convention; absent = full source.
@@ -1000,6 +1041,28 @@ async def create_job(file: UploadFile = File(...), model: str = model_registry.D
         raise HTTPException(400, "start_seconds must be >= 0")
     if duration is not None and duration <= 0:
         raise HTTPException(400, "duration_seconds must be > 0")
+    # F-4: fail fast when the batch queue is full, before writing any
+    # bytes to disk. The enqueue-time check below is authoritative (two
+    # concurrent uploads can both pass this one).
+    with _jobs_lock:
+        if len(_queue) >= _MAX_QUEUE:
+            raise HTTPException(
+                503, f"Job queue is full ({_MAX_QUEUE} waiting); try again later.")
+    # F-4: reject an over-cap upload before writing it, and refuse to
+    # start a job the disk cannot hold. An unknown-length upload must
+    # have headroom for the worst case (the full cap).
+    content_length = request.headers.get("content-length")
+    try:
+        expected_bytes = int(content_length) if content_length else None
+    except ValueError:
+        expected_bytes = None
+    if expected_bytes is not None and expected_bytes > _MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            413, f"Upload exceeds the {_MAX_UPLOAD_BYTES}-byte limit.")
+    free_bytes = shutil.disk_usage(OUTPUTS_ROOT).free
+    need_bytes = expected_bytes if expected_bytes is not None else _MAX_UPLOAD_BYTES
+    if free_bytes < _MIN_FREE_BYTES or free_bytes < need_bytes:
+        raise HTTPException(507, "Not enough free disk space for this upload.")
     original = os.path.basename(file.filename or "upload")
     raw_base = os.path.splitext(original)[0] or "upload"
     # keep the name filesystem- and header-safe (job dirs, stem files, downloads)
@@ -1010,12 +1073,20 @@ async def create_job(file: UploadFile = File(...), model: str = model_registry.D
     job_dir = tempfile.mkdtemp(prefix=f"{base}_", dir=OUTPUTS_ROOT)
     upload_path = os.path.join(job_dir, "upload" + ext)
     try:
+        written = 0
         with open(upload_path, "wb") as f:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
                     break
+                written += len(chunk)
+                if written > _MAX_UPLOAD_BYTES:
+                    raise _UploadTooLarge()
                 f.write(chunk)
+    except _UploadTooLarge:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            413, f"Upload exceeds the {_MAX_UPLOAD_BYTES}-byte limit.")
     except Exception as e:
         shutil.rmtree(job_dir, ignore_errors=True)
         raise HTTPException(400, f"Could not save upload: {e}")
@@ -1070,6 +1141,7 @@ async def create_job(file: UploadFile = File(...), model: str = model_registry.D
             f.write(list(job["log_lines"])[0] + "\n")
     except Exception:
         pass
+    queue_full = False
     with _jobs_lock:
         _jobs[job_id] = job
         while len(_jobs) > _MAX_JOBS:
@@ -1078,9 +1150,21 @@ async def create_job(file: UploadFile = File(...), model: str = model_registry.D
         # a thread per job. A single upload with an idle worker behaves
         # exactly as before (picked up within ~0.25s); a second upload
         # while one runs waits in this queue.
-        _queue.append(job_id)
-        position = _queue_position_locked(job_id)
-        _write_history_file_locked()
+        if len(_queue) >= _MAX_QUEUE:
+            # F-4: authoritative queue check (see the fail-fast check at
+            # the top of this function). The job is dropped before the
+            # worker ever sees it; its dir is removed below.
+            _jobs.pop(job_id, None)
+            _write_history_file_locked()
+            queue_full = True
+        else:
+            _queue.append(job_id)
+            position = _queue_position_locked(job_id)
+            _write_history_file_locked()
+    if queue_full:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(
+            503, f"Job queue is full ({_MAX_QUEUE} waiting); try again later.")
     _ensure_worker()
     # queue_position/status are additions; old clients that only read
     # job_id are unaffected.
