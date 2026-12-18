@@ -313,9 +313,10 @@ struct HistoryView: View {
     }
 
     private func openInMixer(_ job: JobStatus) {
-        guard let source = mixSourceFromJobDir(jobID: job.jobId,
+        guard let dir = job.jobDirURL,
+              let source = mixSourceFromJobDir(jobID: job.jobId,
                                                filename: job.filename,
-                                               jobDirPath: job.jobDir) else { return }
+                                               jobDirPath: dir.path) else { return }
         appState.mixerSource = source
         appState.selectedTab = 2
     }
@@ -418,10 +419,11 @@ struct HealthView: View {
                             } else {
                                 Text("Uptime: not reported by this backend")
                             }
-                            if let root = health.outputsRoot {
-                                Text("Outputs folder: \(root)")
-                                    .textSelection(.enabled)
-                            }
+                            // The API no longer reports its outputs root
+                            // (F-6); the app launched the backend, so its
+                            // own outputs root is the backend's.
+                            Text("Outputs folder: \(AppPaths.outputsRoot.path)")
+                                .textSelection(.enabled)
                             Text("Disk free (outputs volume): \(bytesString(health.diskFreeBytes))")
                             Text("Disk free (system volume): \(bytesString(health.diskFreeBytesSystem))")
                             if let total = health.jobs?.total {
@@ -466,10 +468,6 @@ struct HealthView: View {
                         Group {
                             BrandLabel("CDX23 checkpoints")
                             if let ckpts = health.checkpoints {
-                                if let dir = ckpts.dir {
-                                    Text(dir).brandType(.body, size: 12).foregroundStyle(Color.brandMuted)
-                                        .textSelection(.enabled)
-                                }
                                 if let present = ckpts.present, !present.isEmpty {
                                     ForEach(present, id: \.self) { name in
                                         Text("ᛉ \(name)").brandType(.small, size: 12).foregroundStyle(Color.brandOk)

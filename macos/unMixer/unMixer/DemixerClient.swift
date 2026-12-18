@@ -61,7 +61,24 @@ struct JobStatus: Decodable {
     let filename: String
     let modelId: String?
     let modelName: String?
-    let jobDir: String
+    /// Absolute job dir, from backends before F-6 (kept for compat with
+    /// hand-started backends that still send it).
+    let jobDir: String?
+    /// Job dir name (basename) from backends after F-6; the folder lives
+    /// under AppPaths.outputsRoot for every backend this app launches.
+    let jobDirName: String?
+
+    /// The job folder on disk, preferring the F-6 relative name.
+    var jobDirURL: URL? {
+        if let name = jobDirName, !name.isEmpty {
+            return AppPaths.outputsRoot.appendingPathComponent(name)
+        }
+        if let dir = jobDir, !dir.isEmpty {
+            return URL(fileURLWithPath: dir)
+        }
+        return nil
+    }
+
     let status: String
     let progress: Double
     let message: String
