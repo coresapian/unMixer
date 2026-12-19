@@ -41,7 +41,7 @@ if [[ "${1:-}" == "--check-only" ]]; then CHECK_ONLY=1; BUMP=0; fi
 SCHEME="unMixer"
 PROJECT="macos/unMixer/unMixer.xcodeproj"
 BUNDLE_ID="com.coresapian.unMixer"
-ASC_USERNAME="${ASC_USERNAME:}"
+ASC_USERNAME="${ASC_USERNAME:?Set ASC_USERNAME}"
 KEYCHAIN_ITEM="${ASC_KEYCHAIN_ITEM:-visionvend-asc-appspecific}"
 TEAM_ID="${ASC_TEAM_ID:-F567VF9J9R}"
 
