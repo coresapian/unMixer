@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Helper executables bundled under Contents/Resources/backend.
+	     App Store validation (ITMS-90296) requires every executable in
+	     the bundle to carry app-sandbox=true. Helpers launched by the
+	     sandboxed app inherit its sandbox only when signed with BOTH
+	     app-sandbox and inherit (Apple: Embedding a Helper Tool in a
+	     Sandboxed App). No other entitlements: inheritance pulls the
+	     parent's network/file capabilities. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.inherit</key>
+	<true/>
+</dict>
+</plist>
