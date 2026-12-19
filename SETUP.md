@@ -1,159 +1,83 @@
-# MVSEP-CDX23 — local setup (MacBook)
+# Setup
 
-Cinematic sound demixing (dialog / music / effect stems) with a local web GUI.
-Set up 2026-10-17. Pushed 2026-10-17 to private GitHub repo
-Data-based-eng/MVSEP-CDX23 (tag v1).
+unMixer separates cinematic audio into dialog, music, and effect stems with the CDX23 demixing model. The repository provides a local web interface, a FastAPI service, and a native macOS application. For the documentation index, see [the repository readme](./README.md).
 
-## What it is
+## Components
 
-- Repo: ZFTurbo/MVSEP-CDX23-Cinematic-Sound-Demixing (Demucs4-HT based, trained on DnR)
-- Location: `/Users/core/coresapian_inc/Codebases/Experiments/MVSEP-CDX23`
-- Weights: `models/97d170e1-dbb4db15.th` (51 MB, from the repo's v1.0.0 GitHub release)
-- Python: dedicated venv at `./venv` (Python 3.12, Homebrew)
-- Key deps: torch 2.14.1 (Apple Silicon build, **MPS enabled**), demucs 4.1.0,
-  gradio 6.30.0, librosa 1.0.0, soundfile, ffmpeg 9.0.2 (Homebrew, already present)
-- `demucs4/` and `inference.py` are pristine upstream (verified byte-identical
-  to ZFTurbo main 2026-10-17). Project-owned files: `app.py`, `start.sh`,
-  `requirements.txt`, this file.
+- Model: CDX23, based on Demucs4-HT and trained on the DnR dataset. The checkpoint is stored at `models/97d170e1-dbb4db15.th`.
+- Web interface: `app.py`, served on localhost.
+- API service: `api.py`, served on localhost for the native application.
+- Command-line entry point: `inference.py`.
+- Model registry: `models.py` lists the additional demixing models available to the backend.
+- Native application: `macos/unMixer/`, a SwiftUI Xcode project with bundle identifier `com.coresapian.unMixer` and no third-party Swift dependencies recorded in the project.
 
-## Launch the GUI
+## Prerequisites
+
+- Python 3.12, with a virtual environment at `./venv`.
+- Python dependencies pinned in `requirements.txt`, including `torch` 2.14.1, `demucs` 4.1.0, `gradio` 6.30.0, `librosa` 1.0.0, `soundfile` 0.14.0, `fastapi` 0.143.3, and `uvicorn` 0.54.0.
+- `ffmpeg`, used to extract audio from uploaded video files.
+
+## Installation
 
 ```bash
-cd /Users/core/coresapian_inc/Codebases/Experiments/MVSEP-CDX23
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+```
+
+## Web interface
+
+```bash
 ./start.sh
 ```
 
-Then open **http://127.0.0.1:7860** in a browser (if 7860 is busy the app
-picks the next free port up to 7870 and prints it). Bound to 127.0.0.1 only —
-localhost, nothing public.
+The web interface is available at `http://127.0.0.1:7860`. When port 7860 is busy, the application selects the next free port up to 7870 and prints the selected port. The service binds to localhost only.
 
-Workflow: drag & drop an mp4/mov (audio files also accepted) → server extracts
-the audio with ffmpeg → runs the CDX23 demixer → returns downloadable
-`<name>_dialog.wav`, `<name>_music.wav`, `<name>_effect.wav`.
-Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/`.
+Workflow: an operator supplies an MP4, MOV, or audio file. The server extracts the audio with `ffmpeg`, runs the demixer, and returns downloadable `<name>_dialog.wav`, `<name>_music.wav`, and `<name>_effect.wav` files. Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/`.
 
-## Verified working (2026-10-17)
+The default single-checkpoint configuration runs on Metal Performance Shaders when available. The `--high_quality` parameter of `inference.py` uses three checkpoints and is approximately three times slower. Inputs longer than three hours are refused with an `ffmpeg` split command. Corrupt files, missing audio streams, and missing `ffmpeg` produce a readable error in the interface, and the failed upload output directory is deleted.
 
-- `inference.py` on the 8 s test mix: 5 stems written in 9 s on CPU.
-- MPS path: 8 s of audio demixed in 4.2 s; 10 s video → 3 stems in ~2 s end-to-end.
-- Gradio server served HTTP 200 on 127.0.0.1:7860 (smoke-tested, then stopped).
-- Code-review pass 2026-10-17: `app.py` hardened (see Notes).
-
-## Notes / open items
-
-- Default (single checkpoint) is fast on MPS. `--high_quality` (3 checkpoints)
-  exists in `inference.py` but is ~3x slower; the GUI uses the single model.
-- Long videos (30+ min) will take a few minutes and need RAM for the full
-  waveform — the model processes the whole file at once. Inputs over 3h are
-  refused with an ffmpeg split command.
-- Failure handling: corrupt files / missing audio streams / missing ffmpeg
-  produce a readable error in the UI (not a traceback), and the failed upload's
-  output dir is deleted.
-- Test artifacts left in the repo: `test_mix.wav`, `test_video.mp4`, `results/`,
-  `outputs/` — delete if you want a clean tree.
-
-## REST API backend (2026-10-17)
-
-`api.py` serves the same pipeline over HTTP (localhost only) for the native app.
+## API service
 
 ```bash
-./start-api.sh   # serves http://127.0.0.1:7861
+./start-api.sh
 ```
 
-- `GET /api/health` → `{"ok": true}`
-- `POST /api/jobs` (multipart field `file`) → `{"job_id": ...}`
-- `GET /api/jobs/{id}` → status / progress / stem URLs
-- `GET /api/jobs/{id}/stems/{dialog|music|effect}.wav` → wav download
-- Jobs run in background threads; failures report `status: error` and clean up.
+The API service is available at `http://127.0.0.1:7861` and binds to localhost only.
 
-## Native macOS app (2026-10-17)
+- `GET /api/health` returns `{"ok": true}`.
+- `POST /api/jobs` accepts a multipart field named `file` and returns a job identifier.
+- `GET /api/jobs/{id}` returns job status, progress, and stem URLs.
+- `GET /api/jobs/{id}/stems/{dialog|music|effect}.wav` returns a stem download.
 
-`macos/unMixer/` — hand-written Xcode project (macOS 14+, SwiftUI,
-`com.coresapian.unMixer`, no third-party deps). The app spawns `./start-api.sh`s
-## REST API backend (2026-10-17)
+Jobs run in background threads. Failures report an error status and clean up. The API keeps the last 200 jobs in memory; older job directories remain on disk. One demix runs at a time to limit memory use. Every upload leaves a job directory under `./outputs/`; old job directories require manual removal, for example:
 
-api.py serves the same pipeline over HTTP (localhost only) for the native app.
+```bash
+find ./outputs -maxdepth 1 -mtime +30 -exec rm -rf {} +
+```
 
-    ./start-api.sh   # serves http://127.0.0.1:7861
+## Native macOS application
 
-- GET /api/health -> {"ok": true}
-- POST /api/jobs (multipart field "file") -> {"job_id": ...}
-- GET /api/jobs/{id} -> status / progress / stem URLs
-- GET /api/jobs/{id}/stems/{dialog|music|effect}.wav -> wav download
-- Jobs run in background threads; failures report status "error" and clean up.
+The macOS application spawns the `api.py` backend as a child process on launch, polls `/api/health` until the backend is ready, and terminates the child process on quit. The interface supports drag-and-drop and file selection, per-job progress, and per-stem save dialogs.
 
-## Native macOS app (2026-10-17, uncommitted)
+Build the application without code signing:
 
-macos/unMixer/ — hand-written Xcode project (macOS 14+, SwiftUI,
-com.coresapian.unMixer, no third-party deps). The app spawns the api.py
-backend as a child process on launch, polls /api/health until ready, and kills
-the child on quit. UI: drag-and-drop or Choose File, per-job progress, per-stem
-Save dialog + Reveal in Finder.
+```bash
+xcodebuild -project macos/unMixer/unMixer.xcodeproj -scheme unMixer CODE_SIGNING_ALLOWED=NO
+```
 
-Built app (unsigned Debug): macos/build/unMixer.app — double-click to run.
-Installed copy: /Applications/unMixer.app.
-Rebuild: open macos/unMixer/unMixer.xcodeproj in Xcode, or run:
-xcodebuild -project unMixer.xcodeproj -scheme unMixer CODE_SIGNING_ALLOWED=NO
+Completed jobs provide a Mix window with video playback of the original upload, three channel strips (dialog, music, and effect, with volume and mute controls), transport with scrubber, and an export function that bakes the selected levels into a new video with `ffmpeg`.
 
-The default video /Users/core/Pictures/Breckenridge Lamppost/MVI_8837.MP4
-is preloaded: it auto-demixes on launch when the file exists.
+## App Store distribution
 
-## Housekeeping
+The application uses Core Data with CloudKit persistence for the library; audio files remain local. Sign-in supports Apple and Google providers on the client side. Entitlements for the sandbox, iCloud, and Apple sign-in are defined in `macos/unMixer/unMixer/unMixer.entitlements`.
 
-- Every upload leaves a job dir under `./outputs/` (upload + mixture.wav +
-  3 stems). They accumulate forever — clean up with e.g.:
-  `find ./outputs -maxdepth 1 -mtime +30 -exec rm -rf {} +`
-- The API keeps the last 200 jobs in memory; older job dirs stay on disk.
-- Only one demix runs at a time (per machine) to avoid MPS memory spikes.
+Distribution configuration requires the following external setup:
 
-### Mixer
+1. CloudKit container: create the container `iCloud.com.coresapian.mvdemixer` in the developer portal and enable the iCloud capability with CloudKit for the application identifier `com.coresapian.unMixer`. The container identifier is defined by the `kCloudKitContainerID` constant in `Persistence.swift`.
+2. Google OAuth client: create an OAuth client in Google Cloud Console with application type iOS, register `com.coresapian.unMixer:/oauth2redirect` as an authorized redirect URI, and record the client identifier in the `GOOGLE_CLIENT_ID` constant in `AuthManager.swift`. Until a client identifier is configured, Google sign-in reports a not-configured message; Apple sign-in operates in signed builds with the capability enabled.
+3. Archive and submission: open `macos/unMixer/unMixer.xcodeproj` in Xcode, select the unMixer scheme, and use Product, Archive, then Distribute App, Mac App Store.
 
-Completed jobs have a **Mix** button (own window): video playback of the
-original upload, three channel strips (dialog / music / effect — volume +
-mute via AVAudioEngine), transport with scrubber (seek re-syncs the stems),
-and **Export…** which bakes the chosen levels into a new video with ffmpeg
-(amix, -c:v copy, -c:a aac).
+Known limitations for signed distribution:
 
-## App Store distribution (2026-10-17)
-
-The app is structured for the Mac App Store: Core Data + CloudKit persistence
-(DemixRecord library, audio stays local), client-side Sign in with Apple /
-Google (PKCE, no server), first-launch sign-in gate with skip, sandbox +
-iCloud + Apple-sign-in entitlements (`macos/unMixer/unMixer/unMixer.entitlements`,
-wired into Debug AND Release), Google OAuth callback scheme
-(`com.coresapian.unMixer`, via INFOPLIST_KEY_CFBundleURLTypes).
-
-### 's manual steps (can't be done over SSH)
-
-1. **CloudKit container**: developer portal → Certificates, Identifiers &
-   Profiles → Identifiers → iCloud Containers → create
-   `iCloud.com.coresapian.mvdemixer`; on the App ID
-   (`com.coresapian.unMixer`) enable the iCloud capability with CloudKit
-   checked. (The container id lives in ONE constant,
-   `kCloudKitContainerID` in Persistence.swift.)
-2. **Google OAuth client**: Google Cloud Console → APIs & Services →
-   Credentials → Create Credentials → OAuth client ID → application type
-   "iOS" (Google's type for Apple platforms). Add
-   `com.coresapian.unMixer:/oauth2redirect` as an authorized redirect URI,
-   then paste the client ID into `GOOGLE_CLIENT_ID` in AuthManager.swift.
-   (Until then, Google sign-in shows a "not configured" message; Apple
-   sign-in works as soon as the app is signed with the capability.)
-3. **Archive + submit**: open `macos/unMixer/unMixer.xcodeproj` in Xcode
-   on the Mac, pick the unMixer scheme → Product → Archive → Distribute
-   App → Mac App Store. Must run in his local Terminal/Xcode — SSH can't
-   reach the login keychain.
-
-### Known packaging work before submission
-
-- The app currently spawns the repo's `venv/bin/python` for the backend.
-  Under the App Store sandbox that path is unreachable — the Python
-  runtime + torch + model must be BUNDLED inside the .app (e.g. under
-  `Contents/Resources`) and BackendManager's `repoDir` repointed at the
-  bundle. Local unsigned builds are unaffected (entitlements inert with
-  CODE_SIGNING_ALLOWED=NO).
-- CloudKit sync of records activates only in the signed build with the
-  container from step 1. The app detects the missing entitlement at
-  runtime and uses a plain local SQLite store instead (verified: no crash).
-- v1 syncs RECORDS only; audio files stay on the Mac that made them. A
-  record synced to a second Mac appears in its Library with "Files not on
-  this Mac" until file sync is added.
+- CloudKit record sync activates only in a signed build with the container configured. Without the entitlement, the application uses a local SQLite store.
+- Library records sync between machines; audio files remain on the machine that created them. A synced record on another machine reports that its files are not present on that machine.

@@ -1,13 +1,10 @@
-# MVDemixer site — deploy notes
+# Deployment notes
 
-Static site, no build step. Files: `index.html`, `privacy.html`, `terms.html`,
-`support.html`, `404.html`, `style.css`. All links are relative; the whole
-thing works from any directory or domain as-is.
+The static site consists of `index.html`, `privacy.html`, `terms.html`, `support.html`, `404.html`, and `style.css`. The site has no build step. All links are relative, and the site operates from any directory or domain. For the documentation index, see [the repository readme](./README.md).
 
 ## Hosting
 
-Suggested: `unmixer.coresapian.com` on the existing nginx box (same pattern
-as the other coresapian.com sites). Minimal nginx snippet:
+The site is hosted at `unmixer.coresapian.com`. A minimal nginx configuration is:
 
 ```nginx
 server {
@@ -20,25 +17,19 @@ server {
 }
 ```
 
-Put the Cloudflare tunnel route in front of it like the other sites, then it's
-`https://unmixer.coresapian.com/...`. Any static host works too — the only
-requirement is that `/404.html` serves on 404s.
+Any static host is suitable; the host must serve `/404.html` for not-found responses.
 
-## App Store Connect fields (when submitting MVDemixer)
+## App Store Connect fields
 
-| Field              | Value                                            |
-|--------------------|--------------------------------------------------|
-| Privacy Policy URL | `https://unmixer.coresapian.com/privacy.html`  |
-| Support URL        | `https://unmixer.coresapian.com/support.html`  |
-| Marketing URL      | `https://unmixer.coresapian.com/`               |
+| Field | Value |
+| --- | --- |
+| Privacy Policy URL | `https://unmixer.coresapian.com/privacy.html` |
+| Support URL | `https://unmixer.coresapian.com/support.html` |
+| Marketing URL | `https://unmixer.coresapian.com/` |
 
-Apple requires the Privacy Policy URL at submission; the Support URL is shown
-on the App Store page. Both pages above are written for those slots.
+The Privacy Policy URL is required at submission. The Support URL appears on the App Store page.
 
 ## Notes
 
-- The "Free on the Mac App Store / Coming soon" badge on `index.html` has no
-  store link yet — swap it for the real App Store URL when the listing is live.
-- Contact address used across the site: `info@coresapian.com`.
-- Legal docs are dated October 2026 and are plain-HTML, no legal advice —
-  David should give them a read before submission.
+- The contact address used across the site is `info@coresapian.com`.
+- The legal pages are plain HTML documents.
