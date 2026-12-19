@@ -28,6 +28,14 @@ Quality were measured on [DnR test set](https://zenodo.org/record/5574713)
 * Note 1: SDR - signal to distortion ratio. Larger is better.
 * Note 2: Music stem in DnR dataset can contain vocals
 
+## Documentation
+
+- [Agent handbook](./AGENTS.md)
+- [Repository changelog](./CHANGELOG.md)
+- [Documentation rules](./docs/DOCUMENTATION_RULES.md)
+- [Setup guide](./SETUP.md)
+- [Deployment notes](./DEPLOY.md)
+
 ## Citation
 
 * [arxiv paper](https://arxiv.org/abs/2305.07489)
