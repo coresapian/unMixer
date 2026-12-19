@@ -49,6 +49,7 @@ Run:  ./start-api.sh
 URL:  http://127.0.0.1:7861   (localhost only)
 """
 import collections
+import hmac
 import json
 import math
 import os
@@ -61,6 +62,7 @@ import threading
 import time
 import traceback
 import uuid
+from urllib.parse import urlparse
 
 import numpy as np
 import soundfile as sf
@@ -89,13 +91,26 @@ _EXPECTED_CHECKPOINTS = (
     "97d170e1-e41a5468.th",
 )
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 import uvicorn
 
 HOST = "127.0.0.1"
 # The app launcher may override via env (e.g. testing alongside another copy).
 PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
+
+# F-3/F-8: per-launch bearer token for the localhost API. The macOS app
+# generates a token per launch, passes it to the child via
+# UNMIXER_LOCAL_TOKEN, and sends it as `Authorization: Bearer <token>` on
+# every request. The token closes both the cross-origin website case (a
+# no-cors page cannot know or send it — and the Origin check in the
+# middleware below blocks browser POSTs outright) and the
+# stray-local-process case; it is also the identity BackendManager
+# requires before adopting a running server. When the variable is unset
+# (hand-started backend), the API logs a warning and accepts
+# unauthenticated local requests — dev mode only.
+_LOCAL_TOKEN = os.environ.get("UNMIXER_LOCAL_TOKEN") or ""
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 STEM_NAMES = ("dialog", "music", "effect")
 
@@ -297,6 +312,33 @@ def compute_job_metrics(mix_path, stem_paths, model_def, device,
         return None
 
 api = FastAPI(title="MVSEP-CDX23 API")
+
+@api.middleware("http")
+async def _local_auth_middleware(request: Request, call_next):
+    """Require the per-launch token (when configured) and reject
+    cross-origin browser requests. Non-browser clients send no Origin
+    and are unaffected by the Origin check; they still need the token
+    when one is configured. A custom Authorization header also forces a
+    CORS preflight, which this API never answers — so a malicious page
+    cannot even reach the token check cross-origin."""
+    origin = request.headers.get("origin")
+    if origin:
+        try:
+            host = urlparse(origin).hostname
+        except Exception:
+            host = None
+        if host not in _LOOPBACK_HOSTS:
+            return JSONResponse(
+                {"detail": "Cross-origin requests are not allowed."},
+                status_code=403)
+    if _LOCAL_TOKEN:
+        auth = request.headers.get("authorization") or ""
+        if not hmac.compare_digest(auth, f"Bearer {_LOCAL_TOKEN}"):
+            return JSONResponse(
+                {"detail": "Missing or invalid local token."},
+                status_code=401)
+    return await call_next(request)
+
 
 _jobs = {}
 _jobs_lock = threading.Lock()
@@ -1286,6 +1328,10 @@ def _ensure_port_free():
 
 
 if __name__ == "__main__":
+    if not _LOCAL_TOKEN:
+        print("[api] WARNING: UNMIXER_LOCAL_TOKEN is not set - the API "
+              "accepts unauthenticated local requests (dev mode).",
+              flush=True)
     _ensure_port_free()
     gui.get_model()  # warm-load so the first upload starts fast
     print(f"[api] serving on http://{HOST}:{PORT}", flush=True)
