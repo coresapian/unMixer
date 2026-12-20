@@ -63,3 +63,9 @@ Quality was measured on the [DnR test set](https://zenodo.org/record/5574713)
     year={2024}
 }
 ```
+
+## License
+
+The original work in this repository is licensed under the MIT + NO CLAUDE License (MITNC-1.0); see the LICENSE file.
+
+This repository builds on music source separation work by Roman Solovyev (ZFTurbo) and co-authors. That upstream code remains under the MIT License, copyright Roman Solovyev (ZFTurbo); the full upstream license text is preserved unchanged in LICENSE-UPSTREAM and continues to apply to the upstream portions.
