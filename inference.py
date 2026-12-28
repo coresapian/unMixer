@@ -41,9 +41,9 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
-def _verify_checkpoint(path):
+def _verify_checkpoint(path, name=None):
     """Fail closed unless the checkpoint matches its pinned SHA-256."""
-    name = os.path.basename(path)
+    name = name or os.path.basename(path)
     expected = EXPECTED_CHECKPOINT_SHA256.get(name)
     if expected is None:
         raise RuntimeError(
@@ -56,6 +56,51 @@ def _verify_checkpoint(path):
             '(expected {}, got {}); refusing to load. '
             'Delete the file and re-run to re-download it from the release.'.format(
                 name, expected, actual))
+
+
+# Audit batch 4 round 2 (LOW, checkpoint temp cap/quarantine): a
+# download lands in a temp file, is size-capped and hash-verified
+# THERE, and only then replaces the real path. A file that fails
+# verification - downloaded or pre-existing - is quarantined
+# (renamed with a .quarantined suffix, never loaded), not left in
+# place as if it were a usable checkpoint.
+_MAX_CHECKPOINT_BYTES = 2 * 53916935  # 2x the pinned files' known size
+_QUARANTINE_SUFFIX = '.quarantined'
+
+
+def _quarantine_file(path):
+    """Move a failed checkpoint out of the load path; returns the
+    quarantine path (or the original path if the move failed)."""
+    quarantined = path + _QUARANTINE_SUFFIX
+    try:
+        os.replace(path, quarantined)
+        return quarantined
+    except OSError:
+        return path
+
+
+def _download_checkpoint(remote_url, model_path):
+    """Download a checkpoint to a temp file, cap its size, verify its
+    pinned SHA-256, and only then move it into place. Any failure
+    quarantines the temp file and raises - a bad download is never
+    loaded and never left at the real path."""
+    tmp_path = model_path + '.download'
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+    torch.hub.download_url_to_file(remote_url, tmp_path)
+    try:
+        size = os.path.getsize(tmp_path)
+        if size > _MAX_CHECKPOINT_BYTES:
+            raise RuntimeError(
+                'Checkpoint download for {} is {} bytes, over the '
+                '{}-byte cap; refusing it.'.format(
+                    os.path.basename(model_path), size,
+                    _MAX_CHECKPOINT_BYTES))
+        _verify_checkpoint(tmp_path, name=os.path.basename(model_path))
+    except Exception:
+        _quarantine_file(tmp_path)
+        raise
+    os.replace(tmp_path, model_path)
 
 
 class Demucs4_SeparationModel:
@@ -101,8 +146,14 @@ class Demucs4_SeparationModel:
             model_path = models_folder + model_name
             if not os.path.isfile(model_path):
                 remote_url = 'https://github.com/ZFTurbo/MVSEP-CDX23-Cinematic-Sound-Demixing/releases/download/v.1.0.0/' + model_name
-                torch.hub.download_url_to_file(remote_url, model_path)
-            _verify_checkpoint(model_path)
+                _download_checkpoint(remote_url, model_path)
+            try:
+                _verify_checkpoint(model_path)
+            except RuntimeError:
+                # A pre-existing file that fails verification is
+                # quarantined: never loaded, never left in place.
+                _quarantine_file(model_path)
+                raise
             model = load_model(model_path)
             model.to(device)
             self.models.append(model)

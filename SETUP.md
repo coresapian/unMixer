@@ -42,7 +42,7 @@ The default single-checkpoint configuration runs on Metal Performance Shaders wh
 ./start-api.sh
 ```
 
-The API service is available at `http://127.0.0.1:7861` and binds to localhost only. Requests must carry the per-launch bearer token when one is configured; the Host header must name a loopback host whether or not a token is set, and there is no supported non-loopback bind. An unauthenticated `GET /api/identity` returns only the service identity so a client can verify the listener before sending the token.
+The API service is available at `http://127.0.0.1:7861` and binds to localhost only. A per-launch bearer token is required: the macOS application and `start-api.sh` each generate one and pass it to the backend, and the backend refuses to start without one. For local development only, setting `UNMIXER_ALLOW_UNAUTHENTICATED=1` explicitly opts into unauthenticated mode (a loud warning is printed at startup); there is no other unauthenticated mode. The Host header must name a loopback host whether or not a token is set, and there is no supported non-loopback bind. The interactive API documentation endpoints are disabled. An unauthenticated `GET /api/identity` returns only the service identity so a client can verify the listener before sending the token.
 
 - `GET /api/health` returns `{"ok": true}`.
 - `POST /api/jobs` accepts a multipart field named `file` and returns a job identifier.

@@ -18,7 +18,7 @@ import app as gui
 
 class TestH1ProtocolWhitelist(unittest.TestCase):
     def test_whitelist_is_local_only_and_shared(self):
-        self.assertEqual(api.FFMPEG_PROTOCOL_WHITELIST, "file,crypto,data")
+        self.assertEqual(api.FFMPEG_PROTOCOL_WHITELIST, "file")
         self.assertEqual(gui.FFMPEG_PROTOCOL_WHITELIST,
                          api.FFMPEG_PROTOCOL_WHITELIST)
         for proto in ("http", "https", "rtmp", "tcp", "udp"):
@@ -40,7 +40,7 @@ class TestH1ProtocolWhitelist(unittest.TestCase):
         cmd = captured["cmd"]
         self.assertIn("-protocol_whitelist", cmd)
         self.assertEqual(cmd[cmd.index("-protocol_whitelist") + 1],
-                         "file,crypto,data")
+                         "file")
         self.assertLess(cmd.index("-protocol_whitelist"),
                         cmd.index("-i"))
 
@@ -49,7 +49,10 @@ class TestH1ProtocolWhitelist(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             captured["cmd"] = cmd
-            return subprocess.CompletedProcess(cmd, 0, "12.5\n", "")
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '{"format": {"duration": "12.5", '
+                '"format_name": "mov,mp4,m4a,3gp,3g2,mj2"}}', "")
 
         with tempfile.TemporaryDirectory() as d:
             probe = os.path.join(d, "ffprobe")
@@ -159,7 +162,18 @@ class TestMediumHostAndIdentity(unittest.TestCase):
             from fastapi.testclient import TestClient
         except Exception as e:  # pragma: no cover
             raise unittest.SkipTest(f"TestClient unavailable: {e}")
+        # Round 2 fail-closed token: the in-process app has no
+        # token configured, so these middleware tests opt into the
+        # explicit unauthenticated dev mode (the 503 path has its
+        # own tests in test_batch4_reconciliation.py).
+        cls._env = mock.patch.dict(
+            os.environ, {"UNMIXER_ALLOW_UNAUTHENTICATED": "1"})
+        cls._env.start()
         cls.client = TestClient(api.api, raise_server_exceptions=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._env.stop()
 
     def test_identity_is_unauthenticated_and_names_the_service(self):
         r = self.client.get("/api/identity",

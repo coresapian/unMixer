@@ -122,6 +122,29 @@ final class UnMixerCharacterizationTests: XCTestCase {
 
     // MARK: - BackendManager constants
 
+    /// Audit batch 4 round 2: downloadStem must reject any supplied
+    /// URL that is not exactly /api/jobs/<id>/stems/<name>.wav -
+    /// before any network call is made.
+    func testDownloadStemRejectsBadURLs() async {
+        let bad = [
+            "https://evil.example/api/jobs/abc123/stems/dialog.wav",
+            "/api/jobs/../stems/dialog.wav",
+            "/api/jobs/abc123/stems/dialog.exe",
+            "/api/jobs/abc123/other/dialog.wav",
+            "/etc/passwd",
+            "",
+        ]
+        for url in bad {
+            do {
+                _ = try await DemixerClient.shared.downloadStem(
+                    jobID: "abc123", stem: StemInfo(name: "dialog", url: url))
+                XCTFail("downloadStem accepted bad stem URL: \(url)")
+            } catch {
+                // DemixerClientError.httpError(-1, "Bad stem URL")
+            }
+        }
+    }
+
     func testBackendConstants() {
         XCTAssertEqual(BackendManager.apiBase.absoluteString,
                        "http://127.0.0.1:7861")
