@@ -394,15 +394,16 @@ final class MixerModel: ObservableObject {
             + amixInputs.joined()
             + "amix=inputs=\(channels.count):duration=longest:dropout_transition=0[a]"
         var args: [String] = ["-hide_banner", "-loglevel", "error", "-y"]
-        // Audit batch 4 (H1): same protocol whitelist as the Python
+        // Audit batch 4 (H1), round 2: whitelist is file-only,
+        // same protocol whitelist as the Python
         // backend — every input is a local file, so ffmpeg must never
         // follow a network/playlist protocol out of a crafted source.
         // The option is an input option, so it precedes each -i.
-        args += ["-protocol_whitelist", "file,crypto,data",
+        args += ["-protocol_whitelist", "file",
                  "-i", source.videoURL.path]
         for ch in channels {
             guard let url = source.stemURL(for: ch.key) else { continue }
-            args += ["-protocol_whitelist", "file,crypto,data",
+            args += ["-protocol_whitelist", "file",
                      "-i", url.path]
         }
         args += ["-filter_complex", filter]

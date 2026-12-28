@@ -408,6 +408,11 @@ final class DemixerClient {
         return decoded
     }
 
+    /// The only stem-path shape downloadStem will ever request
+    /// (audit batch 4 round 2, MEDIUM: stem URL regex).
+    private static let stemPathRegex = try! NSRegularExpression(
+        pattern: "^/api/jobs/[A-Za-z0-9_-]{1,64}/stems/[A-Za-z0-9_-]+\\.wav$")
+
     /// Downloads a stem to a temp file; the caller moves it where it belongs.
     func downloadStem(jobID: String, stem: StemInfo) async throws -> URL {
         // Audit batch 4 (MEDIUM): never build a request URL by string
@@ -418,10 +423,17 @@ final class DemixerClient {
         // is used, and only when it is a plain /api/jobs/... path with
         // no ".." component; scheme, host and query are discarded and
         // the request always goes to our own loopback base.
+        // Round 2 tightening: the supplied path must match the one
+        // shape the backend ever returns, validated by the strict
+        // regex above; the request URL is then rebuilt with
+        // URLComponents on OUR fixed scheme/host/port (this client's
+        // base), never on anything the server supplied.
         guard let supplied = URLComponents(string: stem.url),
               supplied.scheme == nil, supplied.host == nil,
-              supplied.path.hasPrefix("/api/jobs/"),
-              !supplied.path.split(separator: "/").contains(".."),
+              Self.stemPathRegex.firstMatch(
+                in: supplied.path,
+                range: NSRange(supplied.path.startIndex...,
+                               in: supplied.path)) != nil,
               var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
         else {
             throw DemixerClientError.httpError(-1, "Bad stem URL")

@@ -309,9 +309,11 @@ cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$REPO_ROOT/models/97d170e1-a778d
 FFMPEG_ARM_VERSION="6.1.1"   # eugeneware/ffmpeg-static release b6.1.1
 FFMPEG_ARM_URL="https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz"
 FFMPEG_ARM_SHA256="8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"
+FFMPEG_ARM_BIN_SHA256="a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584"
 FFMPEG_X64_VERSION="7.1"
 FFMPEG_X64_URL="https://evermeet.cx/ffmpeg/ffmpeg-7.1.zip"
 FFMPEG_X64_SHA256="5a1303c7babaffff3c32c141ff49c7f44bd3b3b3e7dcea992fd7d04b6558ef43"
+FFMPEG_X64_BIN_SHA256="31b54ce40088787bc967d9938863a28a6bed0fdf54c42f51f04e1e178b35d536"
 
 verify_sha256() {
     # $1 = file, $2 = expected sha256. Fail closed on any mismatch.
@@ -350,6 +352,14 @@ if [ ! -x "$FFMPEG_SRC" ]; then
     chmod +x "$SCRIPT_DIR/bin/ffmpeg"
     rm -rf "$tmpd"
 fi
+# Audit batch 4 round 2 (H4): the BINARY is pinned too, not just
+# the archive - verified here, after download/unzip (or for a binary
+# left by an earlier build), always before the copy below and any
+# signing. Fail closed on mismatch.
+case "$(uname -m)" in
+    arm64) verify_sha256 "$FFMPEG_SRC" "$FFMPEG_ARM_BIN_SHA256" ;;
+    *)     verify_sha256 "$FFMPEG_SRC" "$FFMPEG_X64_BIN_SHA256" ;;
+esac
 cp -f "$FFMPEG_SRC" "$BIN/ffmpeg"
 chmod +x "$BIN/ffmpeg"
 sign_plain "$BIN/ffmpeg" 2>/dev/null || true

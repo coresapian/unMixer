@@ -4,21 +4,36 @@
 # Checks: dependency audit, lockfile sync, secret-pattern grep.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [ -x ./venv/bin/python ]; then
-  PY=./venv/bin/python
-else
-  PY=python3
+# Audit batch 4 round 2 (MEDIUM, lockfile): the hashed lockfile is
+# REQUIRED - a missing lockfile fails the check, it is not skipped.
+if [ ! -f requirements-lock.txt ]; then
+  echo "error: requirements-lock.txt is missing; regenerate it with scripts/lock-deps.sh and commit it" >&2
+  exit 1
+fi
+
+# Audit batch 4 round 2 (MEDIUM, tool venv): the check tools run
+# from their own PINNED venv, never installed into the backend venv
+# (the old script pip-installed unpinned tools into ./venv per run).
+TOOLS_VENV=".venv-tools"
+TOOLS_PY="$TOOLS_VENV/bin/python"
+if [ ! -x "$TOOLS_PY" ]; then
+  # Build the tools venv from the backend venv's interpreter so its
+  # Python version matches the platform the lockfile targets (a
+  # stray newer python3 cannot resolve the pinned wheels).
+  if [ -x ./venv/bin/python ]; then
+    BASE_PY=./venv/bin/python
+  else
+    BASE_PY=python3
+  fi
+  "$BASE_PY" -m venv "$TOOLS_VENV"
+  "$TOOLS_PY" -m pip install -q "pip-audit==2.7.3" "pip-tools==7.4.1"
 fi
 
 echo "== pip-audit (direct deps) =="
-"$PY" -m pip install -q pip-audit
-"$PY" -m pip_audit -r requirements.txt
+"$TOOLS_PY" -m pip_audit -r requirements.txt
 
-if [ -f requirements-lock.txt ]; then
-  echo "== lockfile sync =="
-  "$PY" -m pip install -q pip-tools
-  "$PY" -m piptools compile --no-header --check --output-file=requirements-lock.txt requirements.txt
-fi
+echo "== lockfile sync =="
+"$TOOLS_PY" -m piptools compile --no-header --check --output-file=requirements-lock.txt requirements.txt
 
 echo "== secret-pattern grep (tracked files) =="
 # Patterns for the kinds of secrets this repo must never contain.

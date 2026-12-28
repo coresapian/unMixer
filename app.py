@@ -39,11 +39,19 @@ os.makedirs(OUTPUT_ROOT, exist_ok=True)
 # Refuse absurdly long inputs: the model loads the whole waveform into RAM.
 MAX_DURATION_S = 3 * 3600  # 3 hours
 
-# Audit batch 4 (H1): ffmpeg must never follow network/playlist
-# protocols out of a crafted media file. Inputs are local files only,
-# so the whitelist is the local set (file, plus crypto/data for local
-# container internals). No http/https/rtp/rtmp/tcp.
-FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data"
+# Audit batch 4 (H1), tightened in round 2 to the auditor's detailed
+# specification: the whitelist is "file" ONLY. Round 1 also allowed
+# crypto/data, but no code path here reads encrypted (HLS AES) or
+# data: inputs - uploads are plain local media files. -nostdin rides
+# along at every call site. No http/https/rtp/rtmp/tcp.
+FFMPEG_PROTOCOL_WHITELIST = "file"
+
+# H1 (round 2): playlist/concat extensions are rejected before any
+# probe or extraction - a playlist is a list of other files/URLs,
+# not media. api.py shares this set.
+PLAYLIST_EXTENSIONS = frozenset({
+    ".m3u", ".m3u8", ".pls", ".xspf", ".asx", ".cue", ".smil", ".ram",
+})
 
 # Audit batch 4 (H3): extraction is disk-bounded. The extracted WAV can
 # be several times the upload size, so extraction requires the flat
@@ -51,8 +59,24 @@ FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data"
 # space, and the extracted file itself is capped.
 _EXTRACT_EXPANSION = 4
 _EXTRACT_RESERVE_BYTES = 1024 * 1024 * 1024
-MAX_EXTRACTED_BYTES = int(os.environ.get(
-    "UNMIXER_MAX_EXTRACTED_BYTES", str(16 * 1024 * 1024 * 1024)))
+def _env_positive_int(name, default):
+    """Integer env override that must be positive; a bad value is a
+    clear startup error, never a traceback or a silent ignore (audit
+    batch 4 round 2, LOW: env validation)."""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        raise SystemExit(f"[gui] {name} must be an integer, got {raw!r}.")
+    if value <= 0:
+        raise SystemExit(f"[gui] {name} must be positive, got {value}.")
+    return value
+
+
+MAX_EXTRACTED_BYTES = _env_positive_int(
+    "UNMIXER_MAX_EXTRACTED_BYTES", 16 * 1024 * 1024 * 1024)
 
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
@@ -172,6 +196,12 @@ def extract_audio(video_path, workdir):
     wav_path = os.path.join(workdir, "mixture.wav")
     if FFMPEG is None:
         raise gr.Error("ffmpeg was not found on this Mac. Install it with: brew install ffmpeg")
+    # Audit batch 4 round 2 (H1): a playlist/concat input is rejected
+    # before ffmpeg runs - it is a list of other files/URLs, not media.
+    if os.path.splitext(str(video_path))[1].lower() in PLAYLIST_EXTENSIONS \
+            or str(video_path).lower().startswith("concat:"):
+        raise gr.Error("Playlist files are not accepted; "
+                       "demix the media file itself.")
     # Audit batch 4 (H3): refuse to start an extraction the disk
     # cannot hold, instead of filling the disk mid-write.
     try:
@@ -188,8 +218,12 @@ def extract_audio(video_path, workdir):
                 f"so {need} bytes free are required ({free} available).")
     cmd = [
         FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
-        "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
-        "-i", video_path, "-vn", "-ac", "2", "-ar", "44100", wav_path,
+        "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST, "-nostdin",
+        "-i", video_path, "-vn", "-ac", "2", "-ar", "44100",
+        # Audit batch 4 round 2 (H3): extraction itself is
+        # duration-bounded, so a source whose duration could not be
+        # probed still cannot produce more than the 3h cap of audio.
+        "-t", str(MAX_DURATION_S), wav_path,
     ]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)

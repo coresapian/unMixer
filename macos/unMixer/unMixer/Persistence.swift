@@ -293,8 +293,13 @@ final class PersistenceController: ObservableObject {
            let dir = record.videoURL?.deletingLastPathComponent() {
             let root = AppPaths.outputsRoot.standardizedFileURL
             let target = dir.standardizedFileURL
+            // Audit batch 4 round 2 (MEDIUM, jobDirName single
+            // component): the delete target must be a DIRECT child
+            // of the outputs root - one path component below it,
+            // never a nested path a synced record could aim deeper.
             if target.path != root.path,
-               target.path.hasPrefix(root.path + "/") {
+               target.path.hasPrefix(root.path + "/"),
+               target.deletingLastPathComponent().path == root.path {
                 try? FileManager.default.removeItem(at: target)
             }
         }

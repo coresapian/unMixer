@@ -29,7 +29,8 @@ struct AuthSession: Codable {
     var email: String?
     var displayName: String?
     var idToken: String?   // Apple's identityToken / Google's id_token
-    var expiresAt: Double? // Google id_token exp (unix seconds); nil for Apple
+    var expiresAt: Double? // Google id_token exp (unix seconds); for Apple a
+                           // local 7-day session expiry set at sign-in (round 2)
 }
 
 enum AuthError: LocalizedError {
@@ -180,6 +181,13 @@ final class AuthManager: ObservableObject {
             if let tokenData = cred.identityToken {
                 session.idToken = String(data: tokenData, encoding: .utf8)
             }
+            // Audit batch 4 round 2 (LOW, Apple session expiry): the
+            // identity token itself is never persisted (completeSignIn
+            // strips it), so the Apple session carries a local 7-day
+            // expiry instead; loadSession() already refuses to
+            // restore an expired session, for Apple exactly as for
+            // Google.
+            session.expiresAt = Date().timeIntervalSince1970 + 7 * 24 * 3600
             // NOTE: Apple only sends email/fullName on the FIRST authorization.
             // Later sign-ins return nil — we keep the previously stored values.
             completeSignIn(session)

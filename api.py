@@ -55,6 +55,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -96,9 +97,32 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 import uvicorn
 
+def _env_int(name, default, minimum, maximum=None):
+    """Parse an integer environment override, failing startup with a
+    clear message when it is not an integer in range (audit batch 4
+    round 2, LOW: env validation - a typo'd cap must not surface as
+    an unhandled ValueError traceback or be silently ignored)."""
+    raw = os.environ.get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        raise SystemExit(
+            f"[api] {name} must be an integer, got {raw!r}; "
+            "refusing to start.")
+    if value < minimum or (maximum is not None and value > maximum):
+        bounds = f">= {minimum}" if maximum is None \
+            else f"in {minimum}..{maximum}"
+        raise SystemExit(
+            f"[api] {name} must be {bounds}, got {value}; "
+            "refusing to start.")
+    return value
+
+
 HOST = "127.0.0.1"
 # The app launcher may override via env (e.g. testing alongside another copy).
-PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
+PORT = _env_int("UNMIXER_PORT", 7861, 1, 65535)
 
 # F-3/F-8: per-launch bearer token for the localhost API. The macOS app
 # generates a token per launch, passes it to the child via
@@ -108,8 +132,10 @@ PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
 # middleware below blocks browser POSTs outright) and the
 # stray-local-process case; it is also the identity BackendManager
 # requires before adopting a running server. When the variable is unset
-# (hand-started backend), the API logs a warning and accepts
-# unauthenticated local requests — dev mode only. That mode is bounded
+# (hand-started backend), the API FAILS CLOSED (round 2): the serving
+# entry point refuses to start and the middleware answers 503,
+# unless UNMIXER_ALLOW_UNAUTHENTICATED=1 explicitly opts into
+# unauthenticated dev mode (which logs a loud warning). That mode is bounded
 # by two always-on guards: the server binds 127.0.0.1 only (HOST is a
 # constant, not configurable), and the middleware rejects any request
 # whose Host header is not a loopback name, token or no token (audit
@@ -117,14 +143,60 @@ PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
 _LOCAL_TOKEN = os.environ.get("UNMIXER_LOCAL_TOKEN") or ""
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
-# Audit batch 4 (H1): ffmpeg/ffprobe must never follow network or
-# playlist protocols out of a crafted media file (a playlist referencing
-# http://169.254.169.254 or file:///etc/... is the SSRF/local-file-read
-# case). Inputs here are always local files, so the whitelist is the
-# local set only: file (plus crypto/data, which ffmpeg needs for some
-# local container internals). No http/https/rtp/rtmp/tcp protocol is
-# ever legitimate for this backend.
-FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data"
+
+def _allow_unauthenticated():
+    """Explicit opt-in to unauthenticated dev mode (audit batch 4
+    round 2, MEDIUM: fail-closed token). Read at call time so the
+    serving entry point and the middleware can never disagree: with
+    no token configured and this not set to 1/true/yes, the API
+    refuses to start and the middleware answers 503."""
+    return os.environ.get(
+        "UNMIXER_ALLOW_UNAUTHENTICATED", "").strip().lower() in (
+            "1", "true", "yes")
+
+# Audit batch 4 (H1), tightened in round 2 to the auditor's detailed
+# specification: the whitelist is "file" ONLY. Round 1 also allowed
+# crypto/data, but no code path in this backend reads encrypted (HLS
+# AES) or data: inputs - uploads are plain local media files - so
+# both are dropped. -nostdin rides along at every call site so
+# ffmpeg can never block on (or consume) the server's stdin.
+FFMPEG_PROTOCOL_WHITELIST = "file"
+
+# H1 (round 2): ffprobe format_name allowlist. ffprobe reports a
+# comma-separated family (e.g. "mov,mp4,m4a,3gp,3g2,mj2"); EVERY
+# token must be a plain media container this app accepts. Anything
+# else (a playlist probes as "hls"/"m3u", concat as "concat") is
+# rejected at job creation, even wearing a media extension.
+_ALLOWED_FORMAT_TOKENS = frozenset({
+    "mov", "mp4", "m4a", "3gp", "3g2", "mj2", "matroska", "webm",
+    "wav", "mp3", "flac", "ogg", "oga", "opus", "aiff", "aac",
+    "avi", "mpeg", "mpegts", "mp2", "wma", "asf", "wmv",
+})
+
+
+def _format_is_allowed(format_name):
+    """True when every token of a probed format_name is allowlisted."""
+    if not format_name:
+        return False
+    tokens = [t.strip().lower() for t in str(format_name).split(",")]
+    tokens = [t for t in tokens if t]
+    return bool(tokens) and all(
+        t in _ALLOWED_FORMAT_TOKENS for t in tokens)
+
+
+def _is_single_component_name(name):
+    """True when `name` is exactly one plain path component (audit
+    batch 4 round 2, MEDIUM: jobDirName single component). Rejects
+    empty names, "." / "..", dotdot prefixes, and any path separator
+    or NUL - a name arriving from jobs.json or a synced record must
+    never be more than one directory level."""
+    if not name or not isinstance(name, str):
+        return False
+    if name in (".", "..") or name.startswith(".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    return os.path.basename(name) == name
 
 # Audit batch 4 (H2): unauthenticated service identity, so the macOS
 # app can verify a listener on the API port is this backend BEFORE it
@@ -137,13 +209,13 @@ _SERVICE_IDENTITY = "unmixer-backend"
 # already queued/running, on top of the flat reserve, and the total
 # queued upload bytes are capped outright.
 _EXPANSION_FACTOR = 4
-_MAX_QUEUED_BYTES = int(os.environ.get(
-    "UNMIXER_MAX_QUEUED_BYTES", str(32 * 1024 * 1024 * 1024)))
+_MAX_QUEUED_BYTES = _env_int(
+    "UNMIXER_MAX_QUEUED_BYTES", 32 * 1024 * 1024 * 1024, 1)
 
 # Audit batch 4 (MEDIUM, subprocess): hard ceiling for an isolated-venv
 # model runner subprocess. Matches the 3h duration cap's scale; a
 # runner past this is killed, never left running unbounded.
-_RUNNER_TIMEOUT_S = int(os.environ.get("UNMIXER_RUNNER_TIMEOUT_S", "10800"))
+_RUNNER_TIMEOUT_S = _env_int("UNMIXER_RUNNER_TIMEOUT_S", 10800, 1)
 
 
 def _is_inside_root(path, root):
@@ -250,14 +322,9 @@ def _parse_range_param(raw, name):
     return value
 
 
-def _probe_duration_seconds(path):
-    """Source duration via ffprobe, or None when it cannot be determined.
-
-    ffprobe is looked for next to the ffmpeg app.py resolved, then on
-    PATH / the usual Homebrew locations. A None result does NOT accept
-    the job blindly: _run_job re-validates the range against the
-    extracted audio and fails the job with an explanatory message.
-    """
+def _ffprobe_candidates():
+    """ffprobe lookup order: next to the ffmpeg app.py resolved, then
+    PATH, then the usual Homebrew locations (executables only)."""
     candidates = []
     ffmpeg = getattr(gui, "FFMPEG", None)
     if ffmpeg:
@@ -266,26 +333,56 @@ def _probe_duration_seconds(path):
     if found:
         candidates.append(found)
     candidates.extend(["/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"])
-    for cand in candidates:
-        if not (cand and os.path.isfile(cand) and os.access(cand, os.X_OK)):
-            continue
+    return [c for c in candidates
+            if c and os.path.isfile(c) and os.access(c, os.X_OK)]
+
+
+def _probe_media_info(path):
+    """(duration_seconds, format_name) via ffprobe; each element is
+    None when it cannot be determined.
+
+    A None duration does NOT accept the job blindly: _run_job
+    re-validates the range against the extracted audio and fails the
+    job with an explanatory message, and extraction itself is
+    bounded (file-only whitelist, -t cap in app.py).
+    """
+    for cand in _ffprobe_candidates():
         try:
             proc = subprocess.run(
                 [cand, "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
-                 "-v", "error", "-show_entries", "format=duration",
-                 "-of", "default=noprint_wrappers=1:nokey=1", path],
+                 "-nostdin", "-v", "error",
+                 "-show_entries", "format=duration,format_name",
+                 "-of", "json", path],
                 capture_output=True, text=True, timeout=30)
         except Exception:
             continue
         if proc.returncode != 0:
             continue
         try:
-            value = float((proc.stdout or "").strip())
+            fmt = json.loads(proc.stdout or "{}").get("format") or {}
         except ValueError:
             continue
-        if math.isfinite(value) and value > 0:
-            return value
-    return None
+        duration = None
+        try:
+            value = float(fmt.get("duration"))
+            if math.isfinite(value) and value > 0:
+                duration = value
+        except (TypeError, ValueError):
+            pass
+        format_name = fmt.get("format_name") or None
+        if duration is not None or format_name is not None:
+            return duration, format_name
+    return None, None
+
+
+def _probe_duration_seconds(path):
+    """Source duration via ffprobe, or None (see _probe_media_info)."""
+    return _probe_media_info(path)[0]
+
+
+def _probe_format_name(path):
+    """Probed container family via ffprobe, or None."""
+    return _probe_media_info(path)[1]
 
 
 def _trim_audio(source_wav, workdir, start, duration):
@@ -302,7 +399,7 @@ def _trim_audio(source_wav, workdir, start, duration):
     trimmed = os.path.join(workdir, "mixture_trimmed.wav")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
            "-ss", str(start),
-           "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
+           "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST, "-nostdin",
            "-i", source_wav,
            "-t", str(duration), "-ac", "2", "-ar", "44100", trimmed]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -418,7 +515,12 @@ def compute_job_metrics(mix_path, stem_paths, model_def, device,
         print(f"[api] metrics failed:\n{traceback.format_exc()}", flush=True)
         return None
 
-api = FastAPI(title="MVSEP-CDX23 API")
+# Audit batch 4 round 2 (MEDIUM, docs off): the interactive docs and
+# the OpenAPI schema are disabled - this is a local single-client API,
+# and an unauthenticated schema page only maps the attack surface
+# for a stray local process.
+api = FastAPI(title="MVSEP-CDX23 API", docs_url=None, redoc_url=None,
+              openapi_url=None)
 
 @api.middleware("http")
 async def _local_auth_middleware(request: Request, call_next):
@@ -458,6 +560,15 @@ async def _local_auth_middleware(request: Request, call_next):
     # backend before sending the token to it. It returns no job data.
     if request.url.path == "/api/identity":
         return await call_next(request)
+    # Audit batch 4 round 2 (MEDIUM, fail-closed token): with no token
+    # configured and no explicit UNMIXER_ALLOW_UNAUTHENTICATED opt-in,
+    # every other route answers 503 - the __main__ entry point refuses
+    # to start in this state, and this is the same rule for anyone
+    # who mounts the app programmatically.
+    if not _LOCAL_TOKEN and not _allow_unauthenticated():
+        return JSONResponse(
+            {"detail": "Backend authentication is not configured."},
+            status_code=503)
     if _LOCAL_TOKEN:
         auth = request.headers.get("authorization") or ""
         if not hmac.compare_digest(auth, f"Bearer {_LOCAL_TOKEN}"):
@@ -476,12 +587,15 @@ _MAX_JOBS = 200  # bound the in-memory registry; job dirs on disk are kept
 # with headroom for video containers; the 1 GiB reserve keeps the disk
 # from filling mid-job (a job's footprint is ~2-4x the upload: upload +
 # extracted wav + stems).
-_MAX_UPLOAD_BYTES = int(os.environ.get(
-    "UNMIXER_MAX_UPLOAD_BYTES", str(4 * 1024 * 1024 * 1024)))
-_MAX_QUEUE = int(os.environ.get("UNMIXER_MAX_QUEUE", "50"))
-_JOB_RETENTION_DAYS = int(os.environ.get("UNMIXER_JOB_RETENTION_DAYS", "7"))
-_MIN_FREE_BYTES = int(os.environ.get(
-    "UNMIXER_MIN_FREE_BYTES", str(1024 * 1024 * 1024)))
+_MAX_UPLOAD_BYTES = _env_int(
+    "UNMIXER_MAX_UPLOAD_BYTES", 4 * 1024 * 1024 * 1024, 1)
+_MAX_QUEUE = _env_int("UNMIXER_MAX_QUEUE", 50, 1)
+_JOB_RETENTION_DAYS = _env_int("UNMIXER_JOB_RETENTION_DAYS", 7, 0)
+_MIN_FREE_BYTES = _env_int(
+    "UNMIXER_MIN_FREE_BYTES", 1024 * 1024 * 1024, 0)
+# Audit batch 4 round 2 (LOW, evict terminal only): retention and
+# registry eviction may only ever remove jobs in these states.
+_TERMINAL_STATUSES = ("done", "error", "cancelled")
 
 
 class _UploadTooLarge(Exception):
@@ -673,6 +787,13 @@ def _load_persisted_jobs():
             # skipped, so no later rmtree (prune/fail/cancel) can ever
             # be aimed outside the root by a crafted jobs.json.
             if not _is_inside_root(job_dir, OUTPUTS_ROOT):
+                skipped += 1
+                continue
+            # Audit batch 4 round 2 (MEDIUM, jobDirName single
+            # component): the persisted dir's final component must be
+            # one plain name - a multi-level or dotdot-shaped tail is
+            # not a job dir this backend created.
+            if not _is_single_component_name(os.path.basename(job_dir)):
                 skipped += 1
                 continue
             status = rec.get("status", "queued")
@@ -874,7 +995,7 @@ def _ensure_worker():
 
 
 def _prune_old_jobs():
-    """Delete done-job dirs older than _JOB_RETENTION_DAYS and drop them
+    """Delete terminal-job dirs older than _JOB_RETENTION_DAYS and drop them
     from the registry + history. Runs at startup and after each job
     finishes; never touches queued/running jobs. Only registry-tracked
     dirs are pruned — orphaned dirs (e.g. from a crash before the
@@ -883,7 +1004,7 @@ def _prune_old_jobs():
     cutoff = time.time() - _JOB_RETENTION_DAYS * 86400
     with _jobs_lock:
         stale = [jid for jid, job in _jobs.items()
-                 if job.get("status") == "done"
+                 if job.get("status") in _TERMINAL_STATUSES
                  and (job.get("completed_at")
                       or job.get("created_at") or 0) < cutoff]
         for jid in stale:
@@ -1015,22 +1136,33 @@ def _run_job(job_id, job):
                 # Audit batch 4 (MEDIUM, subprocess): bounded handling —
                 # the runner's output streams to runner.log on disk
                 # (never an unbounded in-memory capture), the run has a
-                # hard timeout (subprocess.run kills the child when it
+                # hard timeout (the process group is killed when it
                 # expires), and only the last 64 KiB are read back for
                 # the job log tail.
                 log_path = os.path.join(run_dir, "runner.log")
-                try:
-                    with open(log_path, "wb") as log_fh:
-                        proc = subprocess.run(
-                            [model_def["python"], model_def["runner"],
-                             "--input", wav_path, "--out", run_dir],
-                            stdout=log_fh, stderr=subprocess.STDOUT,
-                            timeout=_RUNNER_TIMEOUT_S)
-                    returncode = proc.returncode
-                except subprocess.TimeoutExpired:
-                    raise RuntimeError(
-                        f"{model_def['name']} timed out after "
-                        f"{_RUNNER_TIMEOUT_S}s and was stopped.")
+                # Audit batch 4 round 2 (MEDIUM, kill group): the
+                # runner starts in its own session so a timeout kills
+                # the whole process GROUP - a plain timeout kills
+                # only the direct child, and a runner that spawned
+                # children would leave them running.
+                with open(log_path, "wb") as log_fh:
+                    proc = subprocess.Popen(
+                        [model_def["python"], model_def["runner"],
+                         "--input", wav_path, "--out", run_dir],
+                        stdout=log_fh, stderr=subprocess.STDOUT,
+                        start_new_session=True)
+                    try:
+                        returncode = proc.wait(timeout=_RUNNER_TIMEOUT_S)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(os.getpgid(proc.pid),
+                                      signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            proc.kill()
+                        proc.wait()
+                        raise RuntimeError(
+                            f"{model_def['name']} timed out after "
+                            f"{_RUNNER_TIMEOUT_S}s and was stopped.")
                 output_tail = ""
                 try:
                     with open(log_path, "rb") as f:
@@ -1044,8 +1176,12 @@ def _run_job(job_id, job):
                 for line in tail:
                     _log(job, f"[runner] {line}")
                 if returncode != 0:
+                    # LOW (round 2, generic errors): the runner's raw
+                    # output stays in the job log (above); the
+                    # client-facing message names no internals.
                     raise RuntimeError(
-                        f"{model_def['name']} failed: {tail[-1:]}")
+                        f"{model_def['name']} failed; see the job log "
+                        "for details.")
                 for stem in model_def.get("output_stems", STEM_NAMES):
                     src = os.path.join(run_dir, f"{stem}.wav")
                     if not os.path.isfile(src):
@@ -1291,6 +1427,13 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
     base = "".join(c if (c.isalnum() or c in "-_. ") else "_" for c in raw_base).strip()[:80] or "upload"
     ext = "".join(c for c in os.path.splitext(original)[1] if c.isalnum())[:8]
     ext = ("." + ext) if ext else ""
+    # Audit batch 4 round 2 (H1): a playlist/concat extension is
+    # rejected outright, before the upload is probed or extracted -
+    # a playlist is a list of other files/URLs, not media.
+    if ext.lower() in gui.PLAYLIST_EXTENSIONS:
+        raise HTTPException(
+            400, "Playlist files are not accepted; upload the media "
+                 "file itself.")
     job_id = uuid.uuid4().hex[:12]
     job_dir = tempfile.mkdtemp(prefix=f"{base}_", dir=OUTPUTS_ROOT)
     upload_path = os.path.join(job_dir, "upload" + ext)
@@ -1311,10 +1454,32 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
             413, f"Upload exceeds the {_MAX_UPLOAD_BYTES}-byte limit.")
     except Exception as e:
         _safe_rmtree(job_dir)
-        raise HTTPException(400, f"Could not save upload: {e}")
+        # LOW (round 2, generic errors): the exception detail (which
+        # can carry filesystem paths) goes to the server log only;
+        # the client gets a generic message.
+        print(f"[api] upload save failed: "
+              f"{_sanitize_log_text(e)}", flush=True)
+        raise HTTPException(400, "Could not save the upload.")
     # Feature 2: synchronous range-vs-source check so a bad range is a
     # 400 here, not a job that fails later. Only when ffprobe succeeds.
-    source_dur = _probe_duration_seconds(upload_path)
+    source_dur, source_format = _probe_media_info(upload_path)
+    # Audit batch 4 round 2 (H3): the 3h cap is enforced HERE, at
+    # ffprobe time, before any extraction - round 1 only discovered
+    # an over-long source after extracting it in _run_job (which
+    # still re-checks, for uploads ffprobe cannot measure).
+    if source_dur is not None and source_dur > gui.MAX_DURATION_S:
+        _safe_rmtree(job_dir)
+        raise HTTPException(
+            400, f"Source is {source_dur / 3600:.1f}h long; this tool "
+                 f"caps at 3h. Split the file and upload a part.")
+    # Audit batch 4 round 2 (H1): the probed container family must be
+    # on the media allowlist - a playlist probes as a playlist format
+    # even when it wears a media extension.
+    if source_format is not None \
+            and not _format_is_allowed(source_format):
+        _safe_rmtree(job_dir)
+        raise HTTPException(
+            400, "That file's container format is not supported.")
     if source_dur is not None:
         eff_start = start if start is not None else 0.0
         eff_dur = duration if duration is not None else source_dur - eff_start
@@ -1367,7 +1532,18 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
     with _jobs_lock:
         _jobs[job_id] = job
         while len(_jobs) > _MAX_JOBS:
-            _jobs.pop(next(iter(_jobs)))  # oldest first; files on disk are kept
+            # Audit batch 4 round 2 (LOW, evict terminal only): the
+            # registry bound may only evict TERMINAL jobs - popping a
+            # queued/running job would orphan a live demix. Files on
+            # disk are kept either way; if nothing is terminal the
+            # registry simply exceeds the bound until jobs finish.
+            oldest_terminal = next(
+                (jid for jid, j in _jobs.items()
+                 if j.get("status") in _TERMINAL_STATUSES
+                 and jid != job_id), None)
+            if oldest_terminal is None:
+                break
+            _jobs.pop(oldest_terminal)
         # Feature 3: enqueue for the single worker instead of starting
         # a thread per job. A single upload with an idle worker behaves
         # exactly as before (picked up within ~0.25s); a second upload
@@ -1505,9 +1681,18 @@ def _ensure_port_free():
 
 
 if __name__ == "__main__":
+    if not _LOCAL_TOKEN and not _allow_unauthenticated():
+        print("[api] UNMIXER_LOCAL_TOKEN is not set and "
+              "UNMIXER_ALLOW_UNAUTHENTICATED is not enabled - "
+              "refusing to start unauthenticated. Set a token (the "
+              "macOS app and start-api.sh both do), or set "
+              "UNMIXER_ALLOW_UNAUTHENTICATED=1 for local development.",
+              flush=True)
+        sys.exit(2)
     if not _LOCAL_TOKEN:
-        print("[api] WARNING: UNMIXER_LOCAL_TOKEN is not set - the API "
-              "accepts unauthenticated local requests (dev mode).",
+        print("[api] WARNING: UNMIXER_LOCAL_TOKEN is not set and "
+              "UNMIXER_ALLOW_UNAUTHENTICATED is enabled - the API "
+              "accepts unauthenticated local requests (dev mode only).",
               flush=True)
     _ensure_port_free()
     gui.get_model()  # warm-load so the first upload starts fast
