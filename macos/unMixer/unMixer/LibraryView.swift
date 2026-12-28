@@ -368,9 +368,14 @@ private struct HistoryRow: View {
                 }
             }
             Spacer()
+            // jobDir is optional (nil from current backends, which send
+            // jobDirName instead); an absent path finds no mix source.
+            // (Pre-existing compile error at 8e7fe1e — String? was passed
+            // to a String parameter — fixed in the batch 4 round so the
+            // app builds again; behaviour is unchanged.)
             if job.status == "done",
                mixSourceFromJobDir(jobID: job.jobId, filename: job.filename,
-                                   jobDirPath: job.jobDir) != nil {
+                                   jobDirPath: job.jobDir ?? "") != nil {
                 Button("Open in Mixer", action: onOpen)
                     .buttonStyle(.link)
             }

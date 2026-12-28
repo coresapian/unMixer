@@ -12,5 +12,5 @@ else
   PY=python3
 fi
 "$PY" -m pip install -q pip-tools
-"$PY" -m piptools compile --no-header --output-file=requirements-lock.txt requirements.txt
+"$PY" -m piptools compile --no-header --generate-hashes --allow-unsafe --output-file=requirements-lock.txt requirements.txt
 echo "wrote requirements-lock.txt"

@@ -394,10 +394,16 @@ final class MixerModel: ObservableObject {
             + amixInputs.joined()
             + "amix=inputs=\(channels.count):duration=longest:dropout_transition=0[a]"
         var args: [String] = ["-hide_banner", "-loglevel", "error", "-y"]
-        args += ["-i", source.videoURL.path]
+        // Audit batch 4 (H1): same protocol whitelist as the Python
+        // backend — every input is a local file, so ffmpeg must never
+        // follow a network/playlist protocol out of a crafted source.
+        // The option is an input option, so it precedes each -i.
+        args += ["-protocol_whitelist", "file,crypto,data",
+                 "-i", source.videoURL.path]
         for ch in channels {
             guard let url = source.stemURL(for: ch.key) else { continue }
-            args += ["-i", url.path]
+            args += ["-protocol_whitelist", "file,crypto,data",
+                     "-i", url.path]
         }
         args += ["-filter_complex", filter]
         args += ["-map", "0:v", "-map", "[a]"]
@@ -412,9 +418,18 @@ final class MixerModel: ObservableObject {
                 proc.executableURL = URL(fileURLWithPath: ffmpeg)
                 proc.arguments = args
             }
-            var env = ProcessInfo.processInfo.environment
+            // Audit batch 4 (LOW, env): allowlisted environment for
+            // the ffmpeg child, not a copy of the app's whole
+            // environment (which can carry unrelated credentials).
+            var env: [String: String] = [:]
+            for key in ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL",
+                        "TMPDIR"] {
+                if let value = ProcessInfo.processInfo.environment[key] {
+                    env[key] = value
+                }
+            }
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:"
-                + (env["PATH"] ?? "/usr/bin:/bin")
+                + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")
             proc.environment = env
             let errPipe = Pipe()
             proc.standardError = errPipe

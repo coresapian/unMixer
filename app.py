@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 import traceback
+import uuid
 
 import numpy as np
 import soundfile as sf
@@ -37,6 +38,21 @@ os.makedirs(OUTPUT_ROOT, exist_ok=True)
 
 # Refuse absurdly long inputs: the model loads the whole waveform into RAM.
 MAX_DURATION_S = 3 * 3600  # 3 hours
+
+# Audit batch 4 (H1): ffmpeg must never follow network/playlist
+# protocols out of a crafted media file. Inputs are local files only,
+# so the whitelist is the local set (file, plus crypto/data for local
+# container internals). No http/https/rtp/rtmp/tcp.
+FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data"
+
+# Audit batch 4 (H3): extraction is disk-bounded. The extracted WAV can
+# be several times the upload size, so extraction requires the flat
+# reserve plus the expansion factor times the input size in free
+# space, and the extracted file itself is capped.
+_EXTRACT_EXPANSION = 4
+_EXTRACT_RESERVE_BYTES = 1024 * 1024 * 1024
+MAX_EXTRACTED_BYTES = int(os.environ.get(
+    "UNMIXER_MAX_EXTRACTED_BYTES", str(16 * 1024 * 1024 * 1024)))
 
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 
@@ -156,8 +172,23 @@ def extract_audio(video_path, workdir):
     wav_path = os.path.join(workdir, "mixture.wav")
     if FFMPEG is None:
         raise gr.Error("ffmpeg was not found on this Mac. Install it with: brew install ffmpeg")
+    # Audit batch 4 (H3): refuse to start an extraction the disk
+    # cannot hold, instead of filling the disk mid-write.
+    try:
+        in_size = os.path.getsize(video_path)
+    except OSError:
+        in_size = 0
+    if in_size:
+        free = shutil.disk_usage(workdir).free
+        need = _EXTRACT_RESERVE_BYTES + _EXTRACT_EXPANSION * in_size
+        if free < need:
+            raise gr.Error(
+                f"Not enough free disk space to extract this file: it "
+                f"can expand to about {_EXTRACT_EXPANSION}x its size, "
+                f"so {need} bytes free are required ({free} available).")
     cmd = [
         FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+        "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
         "-i", video_path, "-vn", "-ac", "2", "-ar", "44100", wav_path,
     ]
     try:
@@ -177,6 +208,12 @@ def extract_audio(video_path, workdir):
     if not os.path.isfile(wav_path):
         raise gr.Error("ffmpeg produced no audio output - "
                        "the file may contain no audio stream.")
+    # Audit batch 4 (H3): cap the extracted artifact itself.
+    if os.path.getsize(wav_path) > MAX_EXTRACTED_BYTES:
+        os.unlink(wav_path)
+        raise gr.Error(
+            f"Extracted audio exceeds the {MAX_EXTRACTED_BYTES}-byte "
+            "cap; split the file and demix it in parts.")
     return wav_path
 
 
@@ -227,7 +264,12 @@ def demix_video(video_path, progress=gr.Progress()):
     t_start = time.time()
     if not video_path:
         raise gr.Error("Please upload a video file first.")
-    base = os.path.splitext(os.path.basename(video_path))[0] or "upload"
+    # Audit batch 4 (LOW, CRLF filename): the base name becomes a
+    # directory prefix and part of output filenames — strip control
+    # characters (incl. CR/LF) and anything non-filesystem-safe.
+    raw_base = os.path.splitext(os.path.basename(video_path))[0]
+    base = "".join(c if (c.isalnum() or c in "-_. ") else "_"
+                   for c in raw_base).strip()[:80] or "upload"
     # mkdtemp: unique even for concurrent uploads of the same filename
     job_dir = tempfile.mkdtemp(prefix=f"{base}_{int(time.time())}_", dir=OUTPUT_ROOT)
     try:
@@ -274,5 +316,18 @@ with gr.Blocks(title="MVSEP-CDX23 Demixer") as demo:
 if __name__ == "__main__":
     get_model()  # warm-load before serving so first upload is fast
     port = find_free_port()
+    # Audit batch 4 (MEDIUM, Gradio): the GUI is authenticated and its
+    # queue is capped. The password is UNMIXER_GUI_TOKEN when set, else
+    # an ephemeral one generated per launch and printed to this console
+    # only (the person who launched the GUI is the person who reads
+    # it). The bind stays loopback-only, as before.
+    gui_token = os.environ.get("UNMIXER_GUI_TOKEN") or uuid.uuid4().hex
     print(f"[gui] serving on http://127.0.0.1:{port}", flush=True)
-    demo.launch(server_name="127.0.0.1", server_port=port, share=False)
+    print(f"[gui] GUI sign-in: user 'unmixer', password {gui_token} "
+          "(set UNMIXER_GUI_TOKEN to choose it)", flush=True)
+    try:
+        demo.queue(max_size=8, default_concurrency_limit=1)
+    except TypeError:
+        demo.queue(max_size=8)
+    demo.launch(server_name="127.0.0.1", server_port=port, share=False,
+                auth=("unmixer", gui_token), max_file_size="4gb")

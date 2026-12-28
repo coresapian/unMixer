@@ -281,11 +281,22 @@ final class PersistenceController: ObservableObject {
     /// Deletes the record and its media files from disk. Only removes the job
     /// dir when it sits inside the app's outputs root (never follow absolute
     /// paths off into the filesystem).
+    ///
+    /// Audit batch 4 (MEDIUM): both paths are STANDARDIZED before the
+    /// prefix check. The old string-prefix test on the raw path could
+    /// be bypassed by a CloudKit-synced record whose path contained
+    /// ".." or a symlink component that resolved outside the root
+    /// while still string-matching it; standardizedFileURL collapses
+    /// those first, and the root itself is never a delete target.
     func deleteRecord(_ record: DemixRecord) {
         if record.relativePaths,
-           let dir = record.videoURL?.deletingLastPathComponent(),
-           dir.path.hasPrefix(AppPaths.outputsRoot.path + "/") {
-            try? FileManager.default.removeItem(at: dir)
+           let dir = record.videoURL?.deletingLastPathComponent() {
+            let root = AppPaths.outputsRoot.standardizedFileURL
+            let target = dir.standardizedFileURL
+            if target.path != root.path,
+               target.path.hasPrefix(root.path + "/") {
+                try? FileManager.default.removeItem(at: target)
+            }
         }
         container.viewContext.delete(record)
         try? container.viewContext.save()

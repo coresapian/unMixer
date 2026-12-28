@@ -38,7 +38,12 @@ VENV="$BACKEND/venv"
 FW="$BACKEND/Python.framework/Versions"
 LIB="$BACKEND/lib"
 BIN="$BACKEND/bin"
-mkdir -p "$BACKEND" "$LIB" "$BIN"
+# $FW must be created too: the section 2 rsync target is
+# $FW/$PYVER, two levels below $BACKEND, and the system rsync does
+# not create missing intermediate directories — a clean build
+# (fresh DerivedData) failed there while incremental builds, where
+# the framework was already staged, masked it.
+mkdir -p "$BACKEND" "$LIB" "$BIN" "$FW" "$VENV"
 
 PYVER="$("$VENV_SRC/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
 echo "[bundle-backend] repo=$REPO_ROOT dest=$BACKEND python=$PYVER"
@@ -293,20 +298,49 @@ mkdir -p "$BACKEND/models"
 cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$REPO_ROOT/models/97d170e1-a778de4a.th" "$REPO_ROOT/models/97d170e1-e41a5468.th" "$BACKEND/models/" 2>/dev/null || cp -f "$REPO_ROOT/models/97d170e1-dbb4db15.th" "$BACKEND/models/"
 
 # --- 5. static ffmpeg -------------------------------------------------------
+# Audit batch 4 (H4): the download is pinned to an exact version AND a
+# SHA-256, verified BEFORE the binary is used or signed. The old code
+# fetched a floating "latest" archive (the arm64 URL did not even name
+# a version) and re-signed whatever arrived, which laundered an
+# unverified binary into a trusted one. A hash mismatch fails the
+# build closed — there is no fallback download and no signing of an
+# unverified file. Pins recorded from downloads verified on the build
+# machine (archive contents checked after hashing).
+FFMPEG_ARM_VERSION="6.1.1"   # eugeneware/ffmpeg-static release b6.1.1
+FFMPEG_ARM_URL="https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz"
+FFMPEG_ARM_SHA256="8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa"
+FFMPEG_X64_VERSION="7.1"
+FFMPEG_X64_URL="https://evermeet.cx/ffmpeg/ffmpeg-7.1.zip"
+FFMPEG_X64_SHA256="5a1303c7babaffff3c32c141ff49c7f44bd3b3b3e7dcea992fd7d04b6558ef43"
+
+verify_sha256() {
+    # $1 = file, $2 = expected sha256. Fail closed on any mismatch.
+    local actual
+    actual="$(shasum -a 256 "$1" | awk '{print $1}')"
+    if [ "$actual" != "$2" ]; then
+        echo "error: SHA-256 mismatch for $1 (expected $2, got $actual); refusing to bundle or sign it" >&2
+        exit 1
+    fi
+}
+
 FFMPEG_SRC="$SCRIPT_DIR/bin/ffmpeg"
 if [ ! -x "$FFMPEG_SRC" ]; then
-    echo "[bundle-backend] downloading static ffmpeg..."
+    echo "[bundle-backend] downloading pinned static ffmpeg..."
     ARCH="$(uname -m)"
     tmpd="$(mktemp -d)"
     if [ "$ARCH" = "arm64" ]; then
-        curl -sSL -o "$tmpd/ff.zip" "https://www.osxexperts.net/ffmpeg9arm.zip"
+        curl -sSL -o "$tmpd/ff.gz" "$FFMPEG_ARM_URL"
+        verify_sha256 "$tmpd/ff.gz" "$FFMPEG_ARM_SHA256"
+        gzip -dc "$tmpd/ff.gz" > "$tmpd/ffmpeg"
+        found="$tmpd/ffmpeg"
         want="arm64"
     else
-        curl -sSL -o "$tmpd/ff.zip" "https://evermeet.cx/ffmpeg/ffmpeg-7.1.zip"
+        curl -sSL -o "$tmpd/ff.zip" "$FFMPEG_X64_URL"
+        verify_sha256 "$tmpd/ff.zip" "$FFMPEG_X64_SHA256"
+        unzip -o -q "$tmpd/ff.zip" -d "$tmpd/ff"
+        found="$(find "$tmpd/ff" -name ffmpeg -type f | head -1)"
         want="x86_64"
     fi
-    unzip -o -q "$tmpd/ff.zip" -d "$tmpd/ff"
-    found="$(find "$tmpd/ff" -name ffmpeg -type f | head -1)"
     if [ -z "$found" ] || ! file "$found" | grep -q "$want"; then
         echo "error: downloaded ffmpeg is not a $want binary" >&2
         exit 1

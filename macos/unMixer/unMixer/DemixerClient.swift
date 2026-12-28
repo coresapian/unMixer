@@ -297,7 +297,14 @@ final class DemixerClient {
         FileManager.default.createFile(atPath: dest.path, contents: nil)
         let out = try FileHandle(forWritingTo: dest)
         defer { try? out.close() }
-        let safeName = fileURL.lastPathComponent.replacingOccurrences(of: "\"", with: "_")
+        // Audit batch 4 (LOW, CRLF filename): strip quotes AND every
+        // control character (CR/LF included) from the name placed in
+        // the multipart header — a crafted filename must not be able
+        // to inject extra header lines into the upload request.
+        var safeName = fileURL.lastPathComponent
+            .replacingOccurrences(of: "\"", with: "_")
+        safeName = safeName.components(separatedBy: .controlCharacters)
+            .joined(separator: "_")
         try out.write(contentsOf: Data("--\(boundary)\r\n".utf8))
         try out.write(contentsOf: Data(
             "Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
@@ -403,7 +410,26 @@ final class DemixerClient {
 
     /// Downloads a stem to a temp file; the caller moves it where it belongs.
     func downloadStem(jobID: String, stem: StemInfo) async throws -> URL {
-        guard let url = URL(string: base.absoluteString + stem.url) else {
+        // Audit batch 4 (MEDIUM): never build a request URL by string
+        // concatenation with a server-supplied path. A stem.url that
+        // was an absolute URL (or carried a host) would send this
+        // launch's Bearer token — attached by authorizedRequest — to
+        // whatever host it named. Only the PATH of the supplied value
+        // is used, and only when it is a plain /api/jobs/... path with
+        // no ".." component; scheme, host and query are discarded and
+        // the request always goes to our own loopback base.
+        guard let supplied = URLComponents(string: stem.url),
+              supplied.scheme == nil, supplied.host == nil,
+              supplied.path.hasPrefix("/api/jobs/"),
+              !supplied.path.split(separator: "/").contains(".."),
+              var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else {
+            throw DemixerClientError.httpError(-1, "Bad stem URL")
+        }
+        comps.path = supplied.path
+        comps.query = nil
+        comps.fragment = nil
+        guard let url = comps.url else {
             throw DemixerClientError.httpError(-1, "Bad stem URL")
         }
         let (tmpURL, response) = try await URLSession.shared.download(for: authorizedRequest(for: url))

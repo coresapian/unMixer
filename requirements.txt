@@ -1,5 +1,10 @@
 # Pinned working set: Mac Apple Silicon, Python 3.12, venv at ./venv (verified 2026-10-17)
 # torch: Apple Silicon build (MPS). Install order: torch first, then the rest.
+# Audit batch 4 (MEDIUM, unpinned deps): every direct dependency below
+# is an exact == pin, and the full transitive set with SHA-256 hashes
+# lives in requirements-lock.txt (regenerate with scripts/lock-deps.sh,
+# which now passes --generate-hashes). Installs for deployment should
+# use the lockfile so a re-resolved transitive dependency cannot drift.
 torch==2.14.1
 demucs==4.1.0
 gradio==6.30.0

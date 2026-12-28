@@ -140,6 +140,16 @@ final class AuthManager: ObservableObject {
     }
 
     private func completeSignIn(_ s: AuthSession) {
+        var s = s
+        // Audit batch 4 (LOW, Apple token): an Apple identity token is
+        // a one-time sign-in proof, not a session credential — it is
+        // never persisted (not even into the Keychain session record)
+        // and never logged. The stable Apple user id is the session
+        // identity. Google's id_token is kept only because its expiry
+        // is stored alongside it and checked on restore.
+        if s.provider == "apple" {
+            s.idToken = nil
+        }
         saveSession(s)
         session = s
         UserDefaults.standard.set(true, forKey: onboardingKey)

@@ -40,10 +40,21 @@ def load_model(path_or_package, strict=False):
     if isinstance(path_or_package, dict):
         package = path_or_package
     elif isinstance(path_or_package, (str, Path)):
+        # Audit batch 4 (LOW, checkpoint): torch.load is full pickle
+        # deserialization, so it is only ever run on a local regular
+        # file — never a URL or a remote/streamed source. Callers that
+        # load checkpoints pin and verify a SHA-256 first (see
+        # inference.py's EXPECTED_CHECKPOINT_SHA256, which is the path
+        # this app actually loads through).
+        if "://" in str(path_or_package):
+            raise ValueError("Refusing to load a model from a URL; "
+                             "local files only.")
+        if not Path(path_or_package).is_file():
+            raise ValueError(f"Model path is not a local file: {path_or_package}")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             path = path_or_package
-            package = torch.load(path, 'cpu')
+            package = torch.load(path, 'cpu', weights_only=False)
     else:
         raise ValueError(f"Invalid type for {path_or_package}.")
 
