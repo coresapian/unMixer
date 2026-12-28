@@ -53,6 +53,7 @@ import hmac
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -108,9 +109,112 @@ PORT = int(os.environ.get("UNMIXER_PORT", "7861"))
 # stray-local-process case; it is also the identity BackendManager
 # requires before adopting a running server. When the variable is unset
 # (hand-started backend), the API logs a warning and accepts
-# unauthenticated local requests — dev mode only.
+# unauthenticated local requests — dev mode only. That mode is bounded
+# by two always-on guards: the server binds 127.0.0.1 only (HOST is a
+# constant, not configurable), and the middleware rejects any request
+# whose Host header is not a loopback name, token or no token (audit
+# batch 4, MEDIUM). There is no supported non-loopback bind.
 _LOCAL_TOKEN = os.environ.get("UNMIXER_LOCAL_TOKEN") or ""
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+# Audit batch 4 (H1): ffmpeg/ffprobe must never follow network or
+# playlist protocols out of a crafted media file (a playlist referencing
+# http://169.254.169.254 or file:///etc/... is the SSRF/local-file-read
+# case). Inputs here are always local files, so the whitelist is the
+# local set only: file (plus crypto/data, which ffmpeg needs for some
+# local container internals). No http/https/rtp/rtmp/tcp protocol is
+# ever legitimate for this backend.
+FFMPEG_PROTOCOL_WHITELIST = "file,crypto,data"
+
+# Audit batch 4 (H2): unauthenticated service identity, so the macOS
+# app can verify a listener on the API port is this backend BEFORE it
+# sends the bearer token anywhere (see /api/identity below).
+_SERVICE_IDENTITY = "unmixer-backend"
+
+# Audit batch 4 (H3): a job's on-disk footprint is roughly 2-4x its
+# upload (upload + extracted WAV + stems). Disk admission therefore
+# reserves the expansion factor for the new job AND for every job
+# already queued/running, on top of the flat reserve, and the total
+# queued upload bytes are capped outright.
+_EXPANSION_FACTOR = 4
+_MAX_QUEUED_BYTES = int(os.environ.get(
+    "UNMIXER_MAX_QUEUED_BYTES", str(32 * 1024 * 1024 * 1024)))
+
+# Audit batch 4 (MEDIUM, subprocess): hard ceiling for an isolated-venv
+# model runner subprocess. Matches the 3h duration cap's scale; a
+# runner past this is killed, never left running unbounded.
+_RUNNER_TIMEOUT_S = int(os.environ.get("UNMIXER_RUNNER_TIMEOUT_S", "10800"))
+
+
+def _is_inside_root(path, root):
+    """True when `path` resolves to `root` itself or inside it.
+
+    Audit batch 4 (MEDIUM, path traversal): identifiers and paths that
+    arrive from jobs.json (or any persisted/supplied record) are never
+    trusted — a job_dir of "../../somewhere" must not reach rmtree.
+    realpath on both sides collapses ".." and symlinks first.
+    """
+    if not path:
+        return False
+    real_root = os.path.realpath(root)
+    real = os.path.realpath(path)
+    return real == real_root or real.startswith(real_root + os.sep)
+
+
+def _safe_rmtree(path, root=None):
+    """shutil.rmtree that refuses the root itself and anything outside
+    it. Returns True when a delete was attempted. Every job-dir delete
+    in this module goes through here (audit batch 4, MEDIUM/LOW:
+    traversal-to-rmtree and eviction bounds)."""
+    root = root or OUTPUTS_ROOT
+    if not path or not _is_inside_root(path, root) \
+            or os.path.realpath(path) == os.path.realpath(root):
+        if path and os.path.isdir(path):
+            print(f"[api] refused to delete a path outside the outputs "
+                  f"root: {os.path.basename(str(path))}", flush=True)
+        return False
+    shutil.rmtree(path, ignore_errors=True)
+    return True
+
+
+def _sanitize_log_text(text):
+    """One log line, safe to emit: no bearer token, no CR/LF that could
+    forge extra log lines (audit batch 4, LOW: log leakage / CRLF)."""
+    s = str(text)
+    if _LOCAL_TOKEN:
+        s = s.replace(_LOCAL_TOKEN, "<redacted>")
+    s = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", s)
+    return s.replace("\r", " ").replace("\n", " ")
+
+
+def _sanitize_upload_filename(name):
+    """Strip control characters (incl. CR/LF) from an upload filename
+    before it is stored, logged, or used in a download header (audit
+    batch 4, LOW: CRLF filename)."""
+    cleaned = "".join(c for c in str(name or "")
+                      if c >= " " and c != "\x7f")
+    return cleaned[:200] or "upload"
+
+
+def _queued_reserved_bytes():
+    """Upload bytes already committed to queued/running jobs. Caller
+    must hold _jobs_lock (module-level names resolve at call time)."""
+    total = 0
+    for j in _jobs.values():
+        if j.get("status") == "queued" or j.get("status") in _ACTIVE_STAGES:
+            try:
+                total += os.path.getsize(j.get("upload_path") or "")
+            except OSError:
+                pass
+    return total
+
+
+def _required_free_bytes(expected_bytes, reserved_bytes):
+    """Free bytes a new job needs: the flat reserve plus the expansion
+    factor applied to its own expected size and everything already
+    queued (audit batch 4, H3)."""
+    return _MIN_FREE_BYTES + _EXPANSION_FACTOR * (
+        expected_bytes + reserved_bytes)
 
 STEM_NAMES = ("dialog", "music", "effect")
 
@@ -167,7 +271,8 @@ def _probe_duration_seconds(path):
             continue
         try:
             proc = subprocess.run(
-                [cand, "-v", "error", "-show_entries", "format=duration",
+                [cand, "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
+                 "-v", "error", "-show_entries", "format=duration",
                  "-of", "default=noprint_wrappers=1:nokey=1", path],
                 capture_output=True, text=True, timeout=30)
         except Exception:
@@ -196,7 +301,9 @@ def _trim_audio(source_wav, workdir, start, duration):
                            "an audition range.")
     trimmed = os.path.join(workdir, "mixture_trimmed.wav")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-           "-ss", str(start), "-i", source_wav,
+           "-ss", str(start),
+           "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST,
+           "-i", source_wav,
            "-t", str(duration), "-ac", "2", "-ar", "44100", trimmed]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0 or not os.path.isfile(trimmed):
@@ -321,6 +428,21 @@ async def _local_auth_middleware(request: Request, call_next):
     when one is configured. A custom Authorization header also forces a
     CORS preflight, which this API never answers — so a malicious page
     cannot even reach the token check cross-origin."""
+    # Audit batch 4 (MEDIUM, Host check): the Host header must name a
+    # loopback host. This is the DNS-rebinding guard: a malicious page
+    # can point its own hostname at 127.0.0.1, but the browser then
+    # sends that hostname in Host, and it is rejected here — whether or
+    # not a token is configured. (Previously the token was the only
+    # guard, and it is optional; with no token set there was no Host
+    # check at all.)
+    host_header = request.headers.get("host") or ""
+    if host_header.startswith("["):
+        host_name = host_header[1:].split("]", 1)[0].lower()
+    else:
+        host_name = host_header.split(":", 1)[0].lower()
+    if host_name not in _LOOPBACK_HOSTS:
+        return JSONResponse(
+            {"detail": "Host is not allowed."}, status_code=403)
     origin = request.headers.get("origin")
     if origin:
         try:
@@ -331,6 +453,11 @@ async def _local_auth_middleware(request: Request, call_next):
             return JSONResponse(
                 {"detail": "Cross-origin requests are not allowed."},
                 status_code=403)
+    # Audit batch 4 (H2): the identity probe is answered WITHOUT the
+    # token, so a client can verify this listener is the unMixer
+    # backend before sending the token to it. It returns no job data.
+    if request.url.path == "/api/identity":
+        return await call_next(request)
     if _LOCAL_TOKEN:
         auth = request.headers.get("authorization") or ""
         if not hmac.compare_digest(auth, f"Bearer {_LOCAL_TOKEN}"):
@@ -383,7 +510,7 @@ def _log(job, line):
     must never fail a demix. Only logging — never changes what a job
     computes or writes as stems.
     """
-    entry = f"{time.strftime('%H:%M:%S')} {line}"
+    entry = f"{time.strftime('%H:%M:%S')} {_sanitize_log_text(line)}"
     with _log_lock:
         ring = job.get("log_lines")
         if ring is None:
@@ -541,11 +668,19 @@ def _load_persisted_jobs():
             if not job_id or not job_dir or not os.path.isdir(job_dir):
                 skipped += 1
                 continue
+            # Audit batch 4 (MEDIUM): a persisted job_dir outside the
+            # outputs root is traversal, not history — its record is
+            # skipped, so no later rmtree (prune/fail/cancel) can ever
+            # be aimed outside the root by a crafted jobs.json.
+            if not _is_inside_root(job_dir, OUTPUTS_ROOT):
+                skipped += 1
+                continue
             status = rec.get("status", "queued")
             stems = {}
             if status == "done":
                 for name, path in (rec.get("stems") or {}).items():
-                    if path and os.path.isfile(path):
+                    if path and os.path.isfile(path) \
+                            and _is_inside_root(path, job_dir):
                         stems[name] = path
             metrics = rec.get("metrics")
             if status == "done" and metrics is None:
@@ -697,7 +832,7 @@ def _fail(job_id, job, message):
         job["completed_at"] = time.time()
     _log(job, f"[error] {message}")
     print(f"[api] job {job_id} failed: {message}", flush=True)
-    shutil.rmtree(job["job_dir"], ignore_errors=True)
+    _safe_rmtree(job["job_dir"])
     _persist_jobs()
 
 
@@ -754,7 +889,7 @@ def _prune_old_jobs():
         for jid in stale:
             job = _jobs.pop(jid, None)
             if job:
-                shutil.rmtree(job.get("job_dir", ""), ignore_errors=True)
+                _safe_rmtree(job.get("job_dir", ""))
         if stale:
             _write_history_file_locked()
             print(f"[api] pruned {len(stale)} job(s) older than "
@@ -875,31 +1010,42 @@ def _run_job(job_id, job):
                 # go to model_out/runner.log in the job dir and the last
                 # lines go to the job log. Runner args, inputs and stem
                 # outputs are unchanged.
-                import subprocess
                 run_dir = os.path.join(job_dir, "model_out")
                 os.makedirs(run_dir, exist_ok=True)
-                proc = subprocess.run(
-                    [model_def["python"], model_def["runner"],
-                     "--input", wav_path, "--out", run_dir],
-                    capture_output=True, text=True)
+                # Audit batch 4 (MEDIUM, subprocess): bounded handling —
+                # the runner's output streams to runner.log on disk
+                # (never an unbounded in-memory capture), the run has a
+                # hard timeout (subprocess.run kills the child when it
+                # expires), and only the last 64 KiB are read back for
+                # the job log tail.
+                log_path = os.path.join(run_dir, "runner.log")
                 try:
-                    with open(os.path.join(run_dir, "runner.log"), "w") as f:
-                        f.write(f"command: {model_def['python']} "
-                                f"{model_def['runner']} --input {wav_path} "
-                                f"--out {run_dir}\n"
-                                f"exit code: {proc.returncode}\n"
-                                f"--- stdout ---\n{proc.stdout or ''}"
-                                f"\n--- stderr ---\n{proc.stderr or ''}\n")
-                except Exception:
+                    with open(log_path, "wb") as log_fh:
+                        proc = subprocess.run(
+                            [model_def["python"], model_def["runner"],
+                             "--input", wav_path, "--out", run_dir],
+                            stdout=log_fh, stderr=subprocess.STDOUT,
+                            timeout=_RUNNER_TIMEOUT_S)
+                    returncode = proc.returncode
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError(
+                        f"{model_def['name']} timed out after "
+                        f"{_RUNNER_TIMEOUT_S}s and was stopped.")
+                output_tail = ""
+                try:
+                    with open(log_path, "rb") as f:
+                        f.seek(0, os.SEEK_END)
+                        size = f.tell()
+                        f.seek(max(0, size - 65536))
+                        output_tail = f.read().decode("utf-8", "replace")
+                except OSError:
                     pass
-                tail = ((proc.stderr or proc.stdout or "").strip()
-                        .splitlines()[-20:])
+                tail = output_tail.strip().splitlines()[-20:]
                 for line in tail:
                     _log(job, f"[runner] {line}")
-                if proc.returncode != 0:
+                if returncode != 0:
                     raise RuntimeError(
-                        f"{model_def['name']} failed: "
-                        f"{(proc.stderr or proc.stdout or '').strip().splitlines()[-1:] }")
+                        f"{model_def['name']} failed: {tail[-1:]}")
                 for stem in model_def.get("output_stems", STEM_NAMES):
                     src = os.path.join(run_dir, f"{stem}.wav")
                     if not os.path.isfile(src):
@@ -1004,6 +1150,18 @@ def _model_health():
     return out, ckpt_dir, present
 
 
+@api.get("/api/identity")
+def identity():
+    """Unauthenticated service identity (audit batch 4, H2).
+
+    Returns only that this listener is the unMixer backend — no job
+    data, no token. BackendManager checks this BEFORE sending the
+    bearer token, so a squatter on the port never receives the token.
+    Still behind the middleware's Host and Origin checks above.
+    """
+    return {"ok": True, "service": _SERVICE_IDENTITY}
+
+
 @api.get("/api/health")
 def health():
     """Pre-Feature-4 field `ok` is kept verbatim; everything else is
@@ -1104,11 +1262,30 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
     if expected_bytes is not None and expected_bytes > _MAX_UPLOAD_BYTES:
         raise HTTPException(
             413, f"Upload exceeds the {_MAX_UPLOAD_BYTES}-byte limit.")
+    # Audit batch 4 (H3): admission is queue-aware. A job's footprint
+    # is ~2-4x its upload, and jobs already queued/running will expand
+    # too — the old check reserved only the flat 1 GiB and the new
+    # upload's own bytes, so a queue of large uploads could fill the
+    # disk mid-extraction even though every single check passed.
     free_bytes = shutil.disk_usage(OUTPUTS_ROOT).free
-    need_bytes = expected_bytes if expected_bytes is not None else _MAX_UPLOAD_BYTES
-    if free_bytes < _MIN_FREE_BYTES or free_bytes < need_bytes:
-        raise HTTPException(507, "Not enough free disk space for this upload.")
-    original = os.path.basename(file.filename or "upload")
+    expected = expected_bytes if expected_bytes is not None \
+        else _MAX_UPLOAD_BYTES
+    with _jobs_lock:
+        reserved_bytes = _queued_reserved_bytes()
+    if reserved_bytes + expected > _MAX_QUEUED_BYTES:
+        raise HTTPException(
+            507, f"Queued jobs already hold {reserved_bytes} bytes of "
+                 f"uploads; the queued-bytes cap is {_MAX_QUEUED_BYTES}.")
+    need_bytes = _required_free_bytes(expected, reserved_bytes)
+    if free_bytes < need_bytes:
+        raise HTTPException(
+            507, f"Not enough free disk space for this upload: it can "
+                 f"expand to about {_EXPANSION_FACTOR}x its size and "
+                 f"queued jobs reserve {reserved_bytes} bytes, so "
+                 f"{need_bytes} bytes free are required "
+                 f"({free_bytes} available).")
+    original = _sanitize_upload_filename(
+        os.path.basename(file.filename or "upload"))
     raw_base = os.path.splitext(original)[0] or "upload"
     # keep the name filesystem- and header-safe (job dirs, stem files, downloads)
     base = "".join(c if (c.isalnum() or c in "-_. ") else "_" for c in raw_base).strip()[:80] or "upload"
@@ -1129,11 +1306,11 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
                     raise _UploadTooLarge()
                 f.write(chunk)
     except _UploadTooLarge:
-        shutil.rmtree(job_dir, ignore_errors=True)
+        _safe_rmtree(job_dir)
         raise HTTPException(
             413, f"Upload exceeds the {_MAX_UPLOAD_BYTES}-byte limit.")
     except Exception as e:
-        shutil.rmtree(job_dir, ignore_errors=True)
+        _safe_rmtree(job_dir)
         raise HTTPException(400, f"Could not save upload: {e}")
     # Feature 2: synchronous range-vs-source check so a bad range is a
     # 400 here, not a job that fails later. Only when ffprobe succeeds.
@@ -1142,7 +1319,7 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
         eff_start = start if start is not None else 0.0
         eff_dur = duration if duration is not None else source_dur - eff_start
         if eff_start >= source_dur or eff_start + eff_dur > source_dur + _RANGE_TOLERANCE_S:
-            shutil.rmtree(job_dir, ignore_errors=True)
+            _safe_rmtree(job_dir)
             raise HTTPException(
                 400, f"Audition range {eff_start}s + {eff_dur}s lies outside "
                 f"the source ({source_dur:.1f}s)")
@@ -1207,7 +1384,7 @@ async def create_job(request: Request, file: UploadFile = File(...), model: str 
             position = _queue_position_locked(job_id)
             _write_history_file_locked()
     if queue_full:
-        shutil.rmtree(job_dir, ignore_errors=True)
+        _safe_rmtree(job_dir)
         raise HTTPException(
             503, f"Job queue is full ({_MAX_QUEUE} waiting); try again later.")
     _ensure_worker()
@@ -1256,7 +1433,7 @@ def cancel_job(job_id: str):
             _queue.remove(job_id)
         job_dir = job["job_dir"]
     _log(job, "[cancelled] Cancelled while queued.")
-    shutil.rmtree(job_dir, ignore_errors=True)
+    _safe_rmtree(job_dir)
     _persist_jobs()
     with _jobs_lock:
         return _job_view(job_id, job)

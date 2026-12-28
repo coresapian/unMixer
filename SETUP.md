@@ -30,7 +30,7 @@ python3 -m venv venv
 ./start.sh
 ```
 
-The web interface is available at `http://127.0.0.1:7860`. When port 7860 is busy, the application selects the next free port up to 7870 and prints the selected port. The service binds to localhost only.
+The web interface is available at `http://127.0.0.1:7860`. When port 7860 is busy, the application selects the next free port up to 7870 and prints the selected port. The service binds to localhost only and requires sign-in: the user name is `unmixer` and the password is the `UNMIXER_GUI_TOKEN` value when that variable is set, otherwise an ephemeral password generated per launch and printed to the launching terminal. Its request queue is capped (8 waiting, 1 at a time).
 
 Workflow: an operator supplies an MP4, MOV, or audio file. The server extracts the audio with `ffmpeg`, runs the demixer, and returns downloadable `<name>_dialog.wav`, `<name>_music.wav`, and `<name>_effect.wav` files. Per-upload results are also saved under `./outputs/<videoname>_<timestamp>_<id>/`.
 
@@ -42,7 +42,7 @@ The default single-checkpoint configuration runs on Metal Performance Shaders wh
 ./start-api.sh
 ```
 
-The API service is available at `http://127.0.0.1:7861` and binds to localhost only.
+The API service is available at `http://127.0.0.1:7861` and binds to localhost only. Requests must carry the per-launch bearer token when one is configured; the Host header must name a loopback host whether or not a token is set, and there is no supported non-loopback bind. An unauthenticated `GET /api/identity` returns only the service identity so a client can verify the listener before sending the token.
 
 - `GET /api/health` returns `{"ok": true}`.
 - `POST /api/jobs` accepts a multipart field named `file` and returns a job identifier.
