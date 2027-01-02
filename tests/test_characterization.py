@@ -113,18 +113,18 @@ class TestLevelMath(unittest.TestCase):
 
 class TestDiskInfoContract(unittest.TestCase):
     """_disk_info feeds the Swift HealthResponse.disk values; the Swift
-    DiskInfo struct decodes exactly these snake_case keys."""
+    DiskInfo struct decodes these snake_case keys (its path is optional).
+    No absolute path is returned (audit F-6)."""
 
     def test_missing_path_returns_nones(self):
         info = api._disk_info("/definitely/not/here")
-        self.assertEqual(info, {"path": "/definitely/not/here",
-                                "free_bytes": None, "total_bytes": None,
+        self.assertEqual(info, {"free_bytes": None, "total_bytes": None,
                                 "used_bytes": None})
 
     def test_real_path_key_set_and_invariant(self):
         info = api._disk_info("/")
         self.assertEqual(sorted(info.keys()),
-                         ["free_bytes", "path", "total_bytes", "used_bytes"])
+                         ["free_bytes", "total_bytes", "used_bytes"])
         self.assertEqual(info["free_bytes"] + info["used_bytes"],
                          info["total_bytes"])
 
