@@ -401,7 +401,7 @@ def _trim_audio(source_wav, workdir, start, duration):
            "-ss", str(start),
            "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST, "-nostdin",
            "-i", source_wav,
-           "-t", str(duration), "-ac", "2", "-ar", "44100", trimmed]
+           "-t", str(duration), "-c:a", "pcm_f32le", trimmed]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0 or not os.path.isfile(trimmed):
         lines = (proc.stderr or "").strip().splitlines()
@@ -1115,13 +1115,10 @@ def _run_job(job_id, job):
                     high_quality=model_def["high_quality"],
                     shifts=model_def["shifts"], overlap=model_def["overlap"])
                 _log(job, f"model {model_def['name']} ready on {model.device}")
-                audio, sr = librosa.load(wav_path, mono=False, sr=44100)
-                if len(audio.shape) == 1:
-                    audio = np.stack([audio, audio], axis=0)
-                result, _ = model.separate_music_file(audio.T, sr)
+                result, sr = gui.demix_native(model, wav_path)
                 for stem in STEM_NAMES:
                     out = os.path.join(job_dir, f"{job['base']}_{stem}.wav")
-                    sf.write(out, result[stem], sr, subtype="PCM_16")
+                    sf.write(out, result[stem], sr, subtype="FLOAT")
                     stems[stem] = out
                 device = model.device
             else:

@@ -218,6 +218,51 @@ class Demucs4_SeparationModel:
         return separated_music_arrays, output_sample_rates
 
 
+MODEL_SAMPLE_RATE = 44100
+MODEL_CHANNELS = 2
+
+
+def demix_native(model, wav_path):
+    """Demix without discarding the source rate, depth, or channels.
+
+    The extracted WAV master stays at its native sample rate, channel
+    count, and float depth. The model itself only accepts 44.1 kHz
+    stereo, so a resampled stereo copy is made for the model alone;
+    stems are resampled back to the native rate and mapped back to
+    the native channel count, and written as float WAV. Nothing is
+    downmixed, resampled, or depth-reduced in the master or outputs.
+    """
+    data, sr = sf.read(wav_path, dtype="float32", always_2d=True)
+    channels = data.shape[1]
+    if channels == 1:
+        feed = np.repeat(data, MODEL_CHANNELS, axis=1)
+    elif channels == MODEL_CHANNELS:
+        feed = data
+    else:
+        feed = np.stack([data[:, 0::2].mean(axis=1),
+                         data[:, 1::2].mean(axis=1)], axis=1)
+    if sr != MODEL_SAMPLE_RATE:
+        feed = librosa.resample(feed.T, orig_sr=sr,
+                                target_sr=MODEL_SAMPLE_RATE,
+                                res_type="soxr_hq").T
+    result, _ = model.separate_music_file(
+        np.ascontiguousarray(feed, dtype=np.float32), MODEL_SAMPLE_RATE)
+    stems = {}
+    for name, stem in result.items():
+        stem = np.asarray(stem, dtype=np.float32)
+        if stem.ndim == 1:
+            stem = stem[:, None]
+        if sr != MODEL_SAMPLE_RATE:
+            stem = librosa.resample(stem.T, orig_sr=MODEL_SAMPLE_RATE,
+                                    target_sr=sr, res_type="soxr_hq").T
+        if channels == 1:
+            stem = stem.mean(axis=1, keepdims=True)
+        elif channels != stem.shape[1]:
+            stem = np.tile(stem, (1, -(-channels // stem.shape[1])))[:, :channels]
+        stems[name] = np.ascontiguousarray(stem, dtype=np.float32)
+    return stems, sr
+
+
 def predict_with_model(options):
     for input_audio in options['input_audio']:
         if not os.path.isfile(input_audio):
@@ -235,18 +280,17 @@ def predict_with_model(options):
 
     for i, input_audio in enumerate(options['input_audio']):
         print('Go for: {}'.format(input_audio))
-        audio, sr = librosa.load(input_audio, mono=False, sr=44100)
-        if len(audio.shape) == 1:
-            audio = np.stack([audio, audio], axis=0)
+        result, sr = demix_native(model, input_audio)
+        sample_rates = {name: sr for name in result}
+        audio, _ = sf.read(input_audio, dtype="float32", always_2d=True)
         print("Input audio: {} Sample rate: {}".format(audio.shape, sr))
-        result, sample_rates = model.separate_music_file(audio.T, sr, update_percent_func, i, len(options['input_audio']))
         for instrum in model.instruments:
             output_name = os.path.splitext(os.path.basename(input_audio))[0] + '_{}.wav'.format(instrum)
             sf.write(output_folder + '/' + output_name, result[instrum], sample_rates[instrum], subtype='FLOAT')
             print('File created: {}'.format(output_folder + '/' + output_name))
 
         # instrumental part 1
-        inst = audio.T - result['dialog']
+        inst = audio[:, :result['dialog'].shape[1]] - result['dialog']
         output_name = os.path.splitext(os.path.basename(input_audio))[0] + '_{}.wav'.format('instrum')
         sf.write(output_folder + '/' + output_name, inst, sr, subtype='FLOAT')
         print('File created: {}'.format(output_folder + '/' + output_name))
