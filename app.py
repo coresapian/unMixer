@@ -31,7 +31,7 @@ import gradio as gr
 
 REPO_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, REPO_DIR)  # so `inference.py` is importable
-from inference import Demucs4_SeparationModel
+from inference import Demucs4_SeparationModel, demix_native
 
 OUTPUT_ROOT = os.path.join(REPO_DIR, "outputs")
 os.makedirs(OUTPUT_ROOT, exist_ok=True)
@@ -219,7 +219,8 @@ def extract_audio(video_path, workdir):
     cmd = [
         FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
         "-protocol_whitelist", FFMPEG_PROTOCOL_WHITELIST, "-nostdin",
-        "-i", video_path, "-vn", "-ac", "2", "-ar", "44100",
+        # Lossless master: native sample rate and channels, float depth.
+        "-i", video_path, "-vn", "-c:a", "pcm_f32le",
         # Audit batch 4 round 2 (H3): extraction itself is
         # duration-bounded, so a source whose duration could not be
         # probed still cannot produce more than the 3h cap of audio.
@@ -272,16 +273,13 @@ def _demix_into(video_path, base, job_dir, progress, t_start):
 
     progress(0.25, desc=f"Demixing {dur:.1f}s of audio on {model.device} (this takes a while)...")
     with demix_lock():
-        audio, sr = librosa.load(wav_path, mono=False, sr=44100)
-        if len(audio.shape) == 1:
-            audio = np.stack([audio, audio], axis=0)
-        result, _ = model.separate_music_file(audio.T, sr)
+        result, sr = demix_native(model, wav_path)
 
         progress(0.9, desc="Writing stem files...")
         stems = {}
         for stem in ("dialog", "music", "effect"):
             out = os.path.join(job_dir, f"{base}_{stem}.wav")
-            sf.write(out, result[stem], sr, subtype="PCM_16")
+            sf.write(out, result[stem], sr, subtype="FLOAT")
             stems[stem] = out
 
     progress(1.0, desc="Done.")
